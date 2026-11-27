@@ -102,7 +102,7 @@ pub(crate) struct State {
     pub(crate) terminal_width: Option<(u16, Instant)>,
     file_watcher: Option<FileWatcher>,
     inhibit_close_menu: bool,
-    pub github: Rc<dyn crate::review::github::GitHub>,
+    pub github: Arc<dyn crate::review::github::GitHub>,
 }
 
 pub struct App {
@@ -193,7 +193,7 @@ impl App {
         let read_only = config.general.read_only.is_on(&repo);
         let prompt = prompt::Prompt::with_history(repo.path().join("delta"), read_only);
 
-        let github = Rc::new(crate::review::github::Gh {
+        let github = Arc::new(crate::review::github::Gh {
             workdir: repo.workdir().unwrap_or(repo.path()).to_path_buf(),
         });
 

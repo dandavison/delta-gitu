@@ -11,7 +11,7 @@ use super::{
 use crate::{Res, error::Error};
 use std::{
     collections::{HashMap, HashSet},
-    rc::Rc,
+    sync::Arc,
 };
 
 /// The title and body of a draft PR to create when the branch has none on GitHub.
@@ -146,7 +146,7 @@ fn refuse_blocked_replies(local: &LocalBackend) -> Res<()> {
 /// again. Each thread's first comment is posted before its replies.
 pub(crate) fn sync(
     local: &LocalBackend,
-    github: Rc<dyn GitHub>,
+    github: Arc<dyn GitHub>,
     create_pr: Option<&CreatePr>,
 ) -> Res<Synced> {
     let Some(pr) = github.pr_for_branch(local.head())? else {
@@ -197,7 +197,7 @@ pub(crate) fn sync(
         .map_err(couldnt_sync)?;
     local.record_link(&pr)?;
     local.fetch(&GitHubBackend {
-        github: Rc::clone(&github),
+        github: Arc::clone(&github),
         pr: pr.clone(),
     })?;
     let orphans = local.orphaned_replies()?;
@@ -234,7 +234,7 @@ pub(crate) fn sync(
 /// a comment is to be added, and then fetch the PR's reviews.
 fn post(
     local: &LocalBackend,
-    github: Rc<dyn GitHub>,
+    github: Arc<dyn GitHub>,
     pr: GitHubPr,
     to_post: Vec<super::local::PostComment>,
     moved: Moved,

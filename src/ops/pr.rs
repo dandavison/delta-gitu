@@ -74,7 +74,7 @@ fn open_pr(app: &mut App, term: &mut Term, selector: Option<&str>) -> Res<()> {
         return Err(Error::PrCheckoutDirty);
     }
 
-    let github = Rc::clone(&app.state.github);
+    let github = Arc::clone(&app.state.github);
     let pr = github.pr(selector)?;
     app.run_cmd(term, &[], github.checkout(&pr))?;
     open_current(app, term, Some(pr.number))
@@ -83,8 +83,10 @@ fn open_pr(app: &mut App, term: &mut Term, selector: Option<&str>) -> Res<()> {
 /// Open the current branch's PR, which must be linked to the GitHub PR `expected` if given: its
 /// reviews are fetched from GitHub if it is linked, and a PR not checked against GitHub says so.
 pub(crate) fn open_current(app: &mut App, term: &mut Term, expected: Option<u64>) -> Res<()> {
-    let local =
-        LocalBackend::for_current_branch(Rc::clone(&app.state.repo), Rc::clone(&app.state.github))?;
+    let local = LocalBackend::for_current_branch(
+        Rc::clone(&app.state.repo),
+        Arc::clone(&app.state.github),
+    )?;
     // A PR not checked against GitHub, as gh couldn't say what it is, says so instead.
     let checked = match local.unchecked() {
         Some(_) => Default::default(),
@@ -154,7 +156,7 @@ impl OpTrait for PrSync {
                 None => {
                     for_current_branch = LocalBackend::for_current_branch(
                         Rc::clone(&app.state.repo),
-                        Rc::clone(&app.state.github),
+                        Arc::clone(&app.state.github),
                     )?;
                     &for_current_branch
                 }
@@ -191,7 +193,7 @@ impl OpTrait for PrSync {
             } else {
                 None
             };
-            let github = Rc::clone(&app.state.github);
+            let github = Arc::clone(&app.state.github);
             let synced = review::post::sync(local, github, create_pr.as_ref());
             // What sync did is shown, as drafts it moved, even when it posted nothing.
             reread_pr(app)?;
@@ -434,7 +436,7 @@ fn open_file(app: &mut App, term: &mut Term, path: String, line: Option<u32>) ->
         return open_file_alone(app, term, path, line);
     }
     let repo = Rc::clone(&app.state.repo);
-    let backend = LocalBackend::for_files(Rc::clone(&repo), Rc::clone(&app.state.github), None)?;
+    let backend = LocalBackend::for_files(Rc::clone(&repo), Arc::clone(&app.state.github), None)?;
     let pr = Rc::new(OpenPr::new(Rc::new(backend))?);
     // The commit the file is read in is the one its threads are placed in.
     let pinned = Rc::clone(&pr);

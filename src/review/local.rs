@@ -19,6 +19,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -41,7 +42,7 @@ pub(crate) struct LocalBackend {
     store: Store,
     /// GitHub, which gives the PR's base, and through which the user's own comments in reviews
     /// copied from GitHub are edited and deleted.
-    github: Rc<dyn GitHub>,
+    github: Arc<dyn GitHub>,
     /// The GitHub PR the local PR is linked to, if gh gave one for the branch: its reviews are
     /// fetched on `g r`, its Viewed checkboxes and pages are GitHub's, and its diff is from where
     /// it branched from its base on GitHub.
@@ -53,7 +54,7 @@ pub(crate) struct LocalBackend {
 
 impl LocalBackend {
     /// The current branch, as a local PR into the base gh gives (see [`LocalBackend::new`]).
-    pub fn for_current_branch(repo: Rc<Repository>, github: Rc<dyn GitHub>) -> Res<Self> {
+    pub fn for_current_branch(repo: Rc<Repository>, github: Arc<dyn GitHub>) -> Res<Self> {
         Self::new(repo, github, None, None)
     }
 
@@ -64,7 +65,7 @@ impl LocalBackend {
     /// have its base and its commits (see [`LocalBackend::check_against`]).
     pub fn new(
         repo: Rc<Repository>,
-        github: Rc<dyn GitHub>,
+        github: Arc<dyn GitHub>,
         head: Option<String>,
         base: Option<String>,
     ) -> Res<Self> {
@@ -91,7 +92,7 @@ impl LocalBackend {
             agent: None,
             local: None,
             store,
-            github: Rc::clone(&github),
+            github: Arc::clone(&github),
             linked: RefCell::new(None),
             unchecked,
         };
@@ -113,7 +114,7 @@ impl LocalBackend {
     /// local-only, as there is no PR to post them to.
     pub fn for_files(
         repo: Rc<Repository>,
-        github: Rc<dyn GitHub>,
+        github: Arc<dyn GitHub>,
         head: Option<String>,
     ) -> Res<Self> {
         let head = match head {
@@ -278,7 +279,7 @@ impl LocalBackend {
             {
                 self.record_link(&pr)?;
                 *self.linked.borrow_mut() = Some(GitHubBackend {
-                    github: Rc::clone(&self.github),
+                    github: Arc::clone(&self.github),
                     pr,
                 });
             }
@@ -1301,7 +1302,7 @@ impl LocalBackend {
         if let Some(linked) = self.linked() {
             return Ok(linked);
         }
-        let github = Rc::clone(&self.github);
+        let github = Arc::clone(&self.github);
         let pr = github
             .pr_for_branch(&self.head)?
             .ok_or_else(|| Error::Gh(format!("{} has no open GitHub PR", self.head)))?;

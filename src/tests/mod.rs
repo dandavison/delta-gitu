@@ -70,7 +70,9 @@ mod view;
 pub use keys::*;
 
 use crossterm::event::MouseButton;
-use helpers::{TestContext, clone_and_commit, commit, keys, mouse_event, mouse_scroll_event, run};
+use helpers::{
+    Shared, TestContext, clone_and_commit, commit, keys, mouse_event, mouse_scroll_event, run,
+};
 use stdext::function_name;
 use url::Url;
 
