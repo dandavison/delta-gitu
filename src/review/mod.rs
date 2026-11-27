@@ -78,10 +78,6 @@ pub(crate) trait Backend {
         comment_id: &str,
         consent: remote::Consent,
     ) -> Res<&'static str>;
-    /// Read what the backend copies from elsewhere again, as `g r` asks.
-    fn refresh(&self) -> Res<()> {
-        Ok(())
-    }
     /// The backend, if it is a local PR's.
     fn as_local(&self) -> Option<&local::LocalBackend> {
         None
@@ -259,6 +255,8 @@ pub(crate) struct OpenPr {
     /// Whether a thread was pulsing when the PR was last drawn, so that it is drawn again on each
     /// tick until none is.
     pub pulsing: std::cell::Cell<bool>,
+    /// Whether GitHub is being asked for the PR, whose answer is drawn when it arrives.
+    pub asking: std::cell::Cell<bool>,
     /// For a local PR, the commits its diff on screen is of, as last read, which its threads are
     /// placed in; none once the diff's range is changed with `:`, as it is then not the PR's.
     pub version: std::cell::Cell<Option<local::Version>>,
@@ -350,6 +348,7 @@ impl OpenPr {
             editor: RefCell::new(None),
             now: std::cell::Cell::new(None),
             pulsing: std::cell::Cell::new(false),
+            asking: std::cell::Cell::new(false),
             backend,
         })
     }
