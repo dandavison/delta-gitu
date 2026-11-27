@@ -161,11 +161,7 @@ impl LocalBackend {
     /// Record that the local PR is linked to the GitHub PR `github_pr`, so that it stays that
     /// PR's. A local PR already recorded as another GitHub PR's is an error.
     pub fn record_link(&self, github_pr: &GitHubPr) -> Res<()> {
-        let link = GitHubLink {
-            number: github_pr.number,
-            url: github_pr.url.clone(),
-            state: Some(github_pr.state),
-        };
+        let link = GitHubLink::of(github_pr);
         let mut result = Ok(());
         self.store.update(|file| match &file.github_pr {
             Some(recorded) if recorded.number != link.number => {
@@ -1063,6 +1059,7 @@ impl LocalBackend {
         }
         let reviews = github.github.reviews(pr)?;
         let threads = github.github.threads(pr)?;
+        let viewed = github.github.viewed(pr)?;
         // A thread's line is numbered as in the PR's head on GitHub, or where it branched from
         // its base for the old side, which must be in the repository to anchor it.
         let commit = |oid: &str, branch: &str, which: &str| {
@@ -1142,6 +1139,7 @@ impl LocalBackend {
         }
         let now = chrono::Local::now().fixed_offset();
         self.store.update(|file| {
+            file.github_viewed = Some(viewed.into_iter().collect());
             file.reviews.retain(|r| r.state == ReviewState::Draft);
             let drafts = draft_ids(file);
             for thread in &mut file.threads {
@@ -2448,11 +2446,21 @@ impl Backend for LocalBackend {
         Ok(Some(summary.line()))
     }
 
+    /// A linked PR's are GitHub's, as last fetched.
     fn viewed(&self) -> Res<HashMap<String, ViewedState>> {
-        if let Some(linked) = self.linked() {
-            return linked.viewed();
-        }
         let file = self.store.read()?;
+        if self.linked().is_some() {
+            return file
+                .github_viewed
+                .map(|viewed| viewed.into_iter().collect())
+                .ok_or_else(|| {
+                    Error::Gh(
+                        "Couldn't read the Viewed checkboxes: they haven't been fetched from \
+                         GitHub"
+                            .to_owned(),
+                    )
+                });
+        }
         let ticked = file.viewed.get(&self.reviewer);
         Ok(self
             .files()?
@@ -2470,7 +2478,16 @@ impl Backend for LocalBackend {
 
     fn set_viewed(&self, path: &str, viewed: bool) -> Res<()> {
         if let Some(linked) = self.linked() {
-            return linked.set_viewed(path, viewed);
+            linked.set_viewed(path, viewed)?;
+            let state = match viewed {
+                true => ViewedState::Viewed,
+                false => ViewedState::Unviewed,
+            };
+            return self.store.update(|file| {
+                if let Some(ticked) = &mut file.github_viewed {
+                    ticked.insert(path.to_owned(), state);
+                }
+            });
         }
         let blob = self.files()?.remove(path).ok_or_else(|| {
             Error::LocalPr(format!(
@@ -2747,6 +2764,10 @@ struct PrFile {
     /// The GitHub PR the local PR is linked to, once it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     github_pr: Option<GitHubLink>,
+    /// The Viewed checkboxes of the GitHub PR the local PR is linked to, by path, as last
+    /// fetched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    github_viewed: Option<BTreeMap<String, ViewedState>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     messages: Vec<StoredMessage>,
 }
@@ -2798,6 +2819,37 @@ pub(crate) struct GitHubLink {
     /// Whether the PR is open, closed or merged, as GitHub last said, once it has said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<PrState>,
+    /// The rest of what GitHub last said of the PR, from which a PR opened before is drawn
+    /// before GitHub is asked again. A file written by a delta that didn't record it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub described: Option<DescribedPr>,
+}
+
+/// What a [`GitHubLink`] records of a [`GitHubPr`] besides its number, URL and state.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DescribedPr {
+    pub id: String,
+    pub base_ref: String,
+    pub base_oid: String,
+    pub head_oid: String,
+    pub commits: usize,
+}
+
+impl GitHubLink {
+    fn of(pr: &GitHubPr) -> Self {
+        Self {
+            number: pr.number,
+            url: pr.url.clone(),
+            state: Some(pr.state),
+            described: Some(DescribedPr {
+                id: pr.id.clone(),
+                base_ref: pr.base_ref.clone(),
+                base_oid: pr.base_oid.clone(),
+                head_oid: pr.head_oid.clone(),
+                commits: pr.commits,
+            }),
+        }
+    }
 }
 
 /// One reviewer's comments on the PR, which are the comments that give its id. There is at most
@@ -2993,6 +3045,7 @@ impl Store {
                     reviews: vec![],
                     threads: vec![],
                     github_pr: None,
+                    github_viewed: None,
                     messages: vec![],
                 });
             }

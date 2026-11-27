@@ -561,7 +561,7 @@ pub(crate) fn after_push(app: &mut App, term: &mut Term) -> Res<()> {
     };
     let style = Style::from(&app.state.config.style.info_msg);
     let busy = term.busy("Fetching PR", style);
-    let relinked = local.relink_after_push();
+    let relinked = local.relink_after_push().and_then(|_| local.fetch_linked());
     if busy.finish() {
         app.stage_redraw();
     }

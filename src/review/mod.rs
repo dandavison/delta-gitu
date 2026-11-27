@@ -107,7 +107,8 @@ pub(crate) trait Backend {
 }
 
 /// The Viewed checkbox on each file of a PR. Each reviewer has their own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum ViewedState {
     Viewed,
     Unviewed,
