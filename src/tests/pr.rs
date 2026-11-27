@@ -82,9 +82,27 @@ pub(super) struct FakeGitHub {
     /// Where branches are on GitHub, by name, other than the PR's base, which is at `base_oid`
     /// unless given here.
     pub(super) branches: Shared<HashMap<String, String>>,
+    /// Whether GitHub is holding its answers, as over a very slow network: until it isn't, gitu
+    /// asking from the thread the test runs on panics, as gitu would hang there, and asking from
+    /// another thread waits.
+    pub(super) held: Shared<bool>,
+    /// The thread the fake was made on, which the test runs on.
+    pub(super) test_thread: std::thread::ThreadId,
 }
 
 impl FakeGitHub {
+    /// Answer once GitHub isn't holding its answers (see [`FakeGitHub::held`]).
+    fn answer(&self) {
+        while *self.held.borrow() {
+            assert_ne!(
+                std::thread::current().id(),
+                self.test_thread,
+                "gitu asked GitHub on the main thread, while GitHub was holding its answers"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     /// An error, once GitHub has made the change, if its reply is to be lost.
     fn reply_lost(&self) -> Result<(), Error> {
         let mut lost = self.loses_replies.borrow_mut();
@@ -98,6 +116,7 @@ impl FakeGitHub {
 
 impl GitHub for FakeGitHub {
     fn pr(&self, selector: Option<&str>) -> Result<GitHubPr, Error> {
+        self.answer();
         std::thread::sleep(*self.delay.borrow());
         self.asked_for.borrow_mut().push(selector.map(String::from));
         Ok(GitHubPr {
@@ -126,12 +145,14 @@ impl GitHub for FakeGitHub {
     }
 
     fn viewed(&self, _pr: &GitHubPr) -> Result<HashMap<String, ViewedState>, Error> {
+        self.answer();
         Ok(self.viewed.borrow().clone())
     }
 
     /// One review for the comments in my pending review, and one for the rest. A test may set
     /// up a comment in my pending review without saying which review that is: it is R0.
     fn reviews(&self, _pr: &GitHubPr) -> Result<Vec<crate::review::github::GitHubReview>, Error> {
+        self.answer();
         use crate::review::github::{GitHubReview, GitHubReviewState};
         let comments = |draft: bool| -> Vec<String> {
             self.threads
@@ -165,11 +186,13 @@ impl GitHub for FakeGitHub {
     }
 
     fn threads(&self, _pr: &GitHubPr) -> Result<Vec<Thread>, Error> {
+        self.answer();
         std::thread::sleep(*self.threads_delay.borrow());
         Ok(self.threads.borrow().clone())
     }
 
     fn default_branch(&self) -> Result<String, Error> {
+        self.answer();
         if *self.fails.borrow() {
             return Err(Error::Gh("error connecting to api.github.com".to_owned()));
         }
@@ -177,6 +200,7 @@ impl GitHub for FakeGitHub {
     }
 
     fn branch_commit(&self, branch: &str) -> Result<Option<String>, Error> {
+        self.answer();
         if *self.fails.borrow() {
             return Err(Error::Gh("error connecting to api.github.com".to_owned()));
         }
@@ -187,6 +211,7 @@ impl GitHub for FakeGitHub {
     }
 
     fn pr_for_branch(&self, head: &str) -> Result<Option<GitHubPr>, Error> {
+        self.answer();
         if *self.fails.borrow() {
             return Err(Error::Gh("error connecting to api.github.com".to_owned()));
         }
@@ -215,6 +240,7 @@ impl GitHub for FakeGitHub {
     }
 
     fn pending_review(&self, _pr: &GitHubPr) -> Result<Option<String>, Error> {
+        self.answer();
         Ok(self.pending.borrow().clone())
     }
 
@@ -413,6 +439,8 @@ impl FakeGitHub {
             state: Shared::new(crate::review::github::PrState::Open),
             stale_heads: Shared::new(vec![]),
             branches: Shared::new(HashMap::new()),
+            held: Shared::new(false),
+            test_thread: std::thread::current().id(),
         }
     }
 }

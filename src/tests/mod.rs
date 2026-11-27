@@ -35,6 +35,7 @@ mod fetch;
 mod file_names;
 mod file_view;
 mod file_watcher;
+mod github_in_background;
 mod keys;
 mod lifecycle;
 mod local_pr;
