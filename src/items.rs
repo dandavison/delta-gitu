@@ -1523,6 +1523,86 @@ mod tests {
         );
     }
 
+    /// The blank row delta draws above each hunk header is kept above it, as in
+    /// delta's own output, and folds with the file. The one above each file
+    /// header is dropped, so that file headers are not spaced apart.
+    #[test]
+    fn blank_rows_above_headers_stay_above_them() {
+        let diff = diff_from(
+            "diff --git a/f.rs b/f.rs\n\
+             index 1..2 100644\n\
+             --- a/f.rs\n\
+             +++ b/f.rs\n\
+             @@ -1 +1,2 @@\n\
+             \x20keep\n\
+             +added\n\
+             @@ -10 +11,2 @@\n\
+             \x20keep\n\
+             +again\n\
+             diff --git a/g.rs b/g.rs\n\
+             index 1..2 100644\n\
+             --- a/g.rs\n\
+             +++ b/g.rs\n\
+             @@ -1 +1,2 @@\n\
+             \x20keep\n\
+             +added\n",
+        );
+        let lines = parse_ansi_lines(
+            "\x1b]1717;1\x1b\\\n\
+             \x1b]1717;1;f;;;f.rs\x1b\\f.rs\n\
+             \n\
+             \x1b]1717;1;h;1;;f.rs\x1b\\@@ 1\n\
+             \x1b]1717;1;c;1;;f.rs\x1b\\ keep\n\
+             \x1b]1717;1;a;2;;f.rs\x1b\\+added\n\
+             \n\
+             \x1b]1717;1;h;11;;f.rs\x1b\\@@ 11\n\
+             \x1b]1717;1;c;11;;f.rs\x1b\\ keep\n\
+             \x1b]1717;1;a;12;;f.rs\x1b\\+again\n\
+             \n\
+             \x1b]1717;1;f;;;g.rs\x1b\\g.rs\n\
+             \n\
+             \x1b]1717;1;h;1;;g.rs\x1b\\@@ 1\n\
+             \x1b]1717;1;c;1;;g.rs\x1b\\ keep\n\
+             \x1b]1717;1;a;2;;g.rs\x1b\\+added\n",
+        )
+        .lines;
+
+        let items = rendered_diff_items(&diff, &lines, 0, false, None, false);
+
+        let rows: Vec<(usize, bool, String)> = items
+            .iter()
+            .map(|item| {
+                let text = item
+                    .rendered
+                    .iter()
+                    .flat_map(|row| row.iter())
+                    .map(|(text, _)| text.as_str())
+                    .collect();
+                (item.depth, !item.unselectable, text)
+            })
+            .collect();
+        let row = |depth, selectable, text: &str| (depth, selectable, text.to_string());
+        assert_eq!(
+            rows,
+            [
+                row(0, true, "f.rs"),
+                row(1, false, ""),
+                row(1, true, "@@ 1"),
+                row(2, false, " keep"),
+                row(2, true, "+added"),
+                row(1, false, ""),
+                row(1, true, "@@ 11"),
+                row(2, false, " keep"),
+                row(2, true, "+again"),
+                row(0, true, "g.rs"),
+                row(1, false, ""),
+                row(1, true, "@@ 1"),
+                row(2, false, " keep"),
+                row(2, true, "+added"),
+            ]
+        );
+    }
+
     /// A renderer told to draw no file header (delta's `file-style = omit`)
     /// leaves gitu's.
     #[test]
