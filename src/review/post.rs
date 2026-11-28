@@ -183,8 +183,14 @@ pub(crate) fn sync(
             body: &new_pr.body,
         };
         let pr = remote::write(github.as_ref(), change, Consent::Publish)?.pr()?;
+        // A PR linked is one fetched from, whose Viewed checkboxes are known, even if posting
+        // stops part way.
+        local.record_link(&pr)?;
+        local.fetch(&GitHubBackend {
+            github: Arc::clone(&github),
+            pr: pr.clone(),
+        })?;
         if to_post.is_empty() {
-            local.record_link(&pr)?;
             return Ok(Synced::Created {
                 url: pr.url,
                 kept_local,
