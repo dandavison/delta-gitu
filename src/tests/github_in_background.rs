@@ -95,6 +95,26 @@ fn a_pr_opened_before_is_drawn_before_github_answers() {
     assert_eq!(renderer_runs(&runs), runs_before);
 }
 
+/// A PR's diff is rendered once, narrower than the terminal to leave room for its checkboxes, and
+/// not again once the terminal has kept its width for long enough to render again at a new one.
+#[test]
+fn a_prs_diff_is_rendered_once() {
+    let mut ctx = setup_clone!();
+    let github = opened_before(&mut ctx);
+    let runs = ctx.dir.parent().unwrap().join("renderer-runs");
+    let mut app = init_async_app(&mut ctx, &github, &runs);
+
+    ctx.update(&mut app, keys("OO"));
+    wait_for(&mut ctx, &mut app, |screen| screen.contains("Second"));
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < deadline {
+        ctx.update(&mut app, vec![Event::FocusGained]);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    assert_eq!(renderer_runs(&runs), 1);
+}
+
 /// Refreshing a PR's screen draws it again at once, and GitHub's answer when it arrives.
 #[test]
 fn refreshing_a_pr_does_not_wait_for_github() {
