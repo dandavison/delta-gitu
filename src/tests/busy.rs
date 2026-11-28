@@ -30,7 +30,7 @@ fn a_slow_action_says_what_it_is_busy_with() {
 
     ctx.update(&mut app, keys("OO"));
 
-    assert_eq!(busy(&ctx), ["Open the current branch's PR"]);
+    assert_eq!(busy(&ctx), ["Opening the current branch's PR"]);
 }
 
 /// An action that asks something, as opening a PR whose commits are by several authors does, says
@@ -47,12 +47,32 @@ fn an_action_says_what_it_is_busy_with_once_its_question_is_answered() {
 
     ctx.update(&mut app, keys("OOy"));
 
-    assert_eq!(busy(&ctx), ["Open the current branch's PR"]);
+    assert_eq!(busy(&ctx), ["Opening the current branch's PR"]);
     assert!(
         ctx.redact_buffer().contains("added: other.txt"),
         "{}",
         ctx.redact_buffer()
     );
+}
+
+/// The spinner says what each action is doing, as it is already happening, not what the action
+/// does, as the list of bindings says it.
+#[test]
+fn every_action_says_what_it_is_doing() {
+    let config = crate::config::init_test_config().unwrap();
+    let not_doing: Vec<String> = config
+        .bindings
+        .table()
+        .iter()
+        .map(|listed| listed.op.doing().into_owned())
+        .filter(|doing| {
+            !doing
+                .split(' ')
+                .next()
+                .is_some_and(|word| word.ends_with("ing"))
+        })
+        .collect();
+    assert!(not_doing.is_empty(), "{not_doing:#?}");
 }
 
 /// A quick action says nothing of being busy.
