@@ -12,6 +12,14 @@ fn busy(ctx: &TestContext) -> Vec<String> {
     buffer.busy.lock().unwrap().clone()
 }
 
+/// Forget what the test terminal says the TUI was busy with so far.
+fn clear_busy(ctx: &TestContext) {
+    let crate::term::TermBackend::Test { buffer, .. } = &ctx.term else {
+        unreachable!();
+    };
+    buffer.busy.lock().unwrap().clear();
+}
+
 /// The frames the test terminal has drawn.
 fn frames(ctx: &TestContext) -> Vec<String> {
     let crate::term::TermBackend::Test { buffer, .. } = &ctx.term else {
@@ -110,6 +118,8 @@ fn a_slow_sync_says_it_is_syncing() {
     let mut app = super::pr::init_app(&mut ctx, &github);
     ctx.update(&mut app, keys("OO/new<enter>ion new<ctrl+s>"));
     *github.delay.borrow_mut() = Duration::from_millis(500);
+    // Opening the PR may have been slow enough to say so, on a loaded machine.
+    clear_busy(&ctx);
 
     ctx.update(&mut app, keys("Os"));
 
