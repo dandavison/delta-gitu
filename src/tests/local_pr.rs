@@ -1205,6 +1205,25 @@ fn os_with_no_draft_comments_prompts_for_title_and_body_and_creates_a_draft_pr()
     assert!(github.posted.borrow().is_empty());
 }
 
+/// `O s` on the screen of a PR not on GitHub, with no draft comments, creates the draft PR, and
+/// the screen is then that PR's, with its Viewed checkboxes.
+#[test]
+fn os_on_a_prs_screen_with_no_draft_comments_creates_the_pr_and_shows_it() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    let github = github_at_head(&ctx);
+    *github.has_pr.borrow_mut() = false;
+    let mut app = init_app(&mut ctx);
+    app.state.github = Arc::clone(&github) as Arc<dyn GitHub>;
+
+    ctx.update(&mut app, keys("OOOs<enter><enter>"));
+
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("Created draft PR"), "{screen}");
+    assert!(screen.contains("#7"), "{screen}");
+    assert!(screen.contains("[x] "), "{screen}");
+}
+
 /// The user can edit the prefilled title and enter a body at the `O s` prompts.
 #[test]
 fn os_uses_edited_title_and_body_when_creating_a_draft_pr() {
