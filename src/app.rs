@@ -305,7 +305,7 @@ impl App {
             && file_watcher.pending_updates()
         {
             let busy = term.busy(
-                &Op::Refresh.description(),
+                &Op::Refresh.doing(),
                 crate::style::Style::from(&self.state.config.style.info_msg),
             );
             self.reread_review_threads()?;
