@@ -462,8 +462,10 @@ fn rendered_diff_items(
 
     let index = crate::diff_renderer::DiffIndex::of(diff);
     // Per file and per hunk: the renderer's own header rows (`f`, `h`) to display
-    // in place of gitu's, and per hunk the content-line items. The renderer's
-    // blank spacer rows are dropped.
+    // in place of gitu's, and per hunk the content-line items. The blank row with
+    // no record just above a hunk's header (delta's spacing) is kept above that
+    // header; other blank rows, including those above a file's header, are
+    // dropped.
     //
     // Rows with no record between two rows of a hunk are the renderer's
     // decoration of the hunk's lines, such as delta's naming each side of a merge
@@ -486,16 +488,23 @@ fn rendered_diff_items(
     // since, which are kept if the next row is of the same hunk.
     let mut last_hunk: Option<(usize, usize)> = None;
     let mut decoration: Vec<RenderedRow> = Vec::new();
+    // The previous row, if it was blank with no record, and the one kept above
+    // each hunk's header.
+    let mut blank: Option<RenderedRow> = None;
+    let mut blank_by_hunk: HashMap<(usize, usize), RenderedRow> = HashMap::new();
 
     for line in lines {
         let previous_file_header = file_header.take();
         let Some(first) = line.records.first() else {
             last_content = None;
-            if last_hunk.is_some() && !line.text.trim().is_empty() {
+            let is_blank = line.text.trim().is_empty();
+            blank = is_blank.then(|| rendered_spans(line));
+            if !is_blank && last_hunk.is_some() {
                 decoration.push(rendered_spans(line));
             }
             continue;
         };
+        let blank_above = blank.take();
         if !matches!(
             first.kind,
             LineKind::Context | LineKind::Added | LineKind::Deleted
@@ -530,6 +539,9 @@ fn rendered_diff_items(
                 }
                 last_hunk = index.hunk(first);
                 if let Some(key) = last_hunk {
+                    if let Some(row) = blank_above {
+                        blank_by_hunk.entry(key).or_insert(row);
+                    }
                     headers_by_hunk
                         .entry(key)
                         .or_default()
@@ -667,6 +679,16 @@ fn rendered_diff_items(
                 .remove(&(file_i, hunk_i))
                 .unwrap_or_default()
                 .into_iter();
+            if let Some(row) = blank_by_hunk.remove(&(file_i, hunk_i)) {
+                items.push(Item {
+                    id: hunk_hash,
+                    depth: depth + 1,
+                    unselectable: true,
+                    decorates_next: true,
+                    rendered: Some(Rc::new(row)),
+                    ..Default::default()
+                });
+            }
             items.push(Item {
                 id: hunk_hash,
                 depth: depth + 1,
