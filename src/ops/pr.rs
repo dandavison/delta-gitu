@@ -141,6 +141,7 @@ pub(crate) fn open_current(app: &mut App, term: &mut Term, expected: Option<u64>
     local.fetch_linked()?;
     let unchecked = local.unchecked().map(str::to_owned);
     show_pr(app, term, Rc::new(local))?;
+    rebuild_status(app)?;
     if let Some(unchecked) = unchecked {
         app.display_error(unchecked);
     }
@@ -396,7 +397,7 @@ fn show_pr(app: &mut App, term: &mut Term, backend: Rc<dyn Backend>) -> Res<Rc<O
         }),
     )?;
     *pr.git.borrow_mut() = screen.git_command.clone();
-    screen.pr = Some(Rc::clone(&pr));
+    screen.show_pr(Rc::clone(&pr));
     app.state.screens.push(screen);
     Ok(pr)
 }
@@ -504,7 +505,7 @@ fn open_file(app: &mut App, term: &mut Term, path: String, line: Option<u32>) ->
             )
         }),
     )?;
-    screen.pr = Some(pr);
+    screen.show_pr(pr);
     screen.file = Some(path);
     app.state.screens.push(screen);
     if let Some(line) = line {
@@ -613,6 +614,17 @@ pub(crate) fn refresh_pr(app: &mut App) -> Res<()> {
     }
 }
 
+/// Build the status screen again, if one is open, as it shows the current branch's PR as recorded
+/// here, which asking GitHub may have changed: linked it to a GitHub PR, or found it merged.
+fn rebuild_status(app: &mut App) -> Res<()> {
+    for screen in &mut app.state.screens {
+        if screen.is_status {
+            screen.refresh()?;
+        }
+    }
+    Ok(())
+}
+
 /// GitHub being asked for a local PR on screen, on a thread of its own, so that the screen can
 /// be used meanwhile.
 pub(crate) struct AskingGitHub {
@@ -687,6 +699,7 @@ pub(crate) fn apply_answer(
             None => Ok(None),
         }),
     };
+    rebuild_status(app)?;
     let version = pr.version.get();
     *pr.viewed.borrow_mut() = pr.backend.viewed()?;
     pr.repin()?;
