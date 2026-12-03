@@ -122,11 +122,15 @@ status_log_args = []
 # release of difftastic.
 difftastic.command = ["difft"]
 
-# The command Gitu runs to render markdown files in the file view (`.`), and newly added
-# markdown files in diffs while the `render-markdown` feature is enabled (`#`): Gitu adds
-# `--columns <width>` and `--file-name <path>`, sets `OSC1717=V1`, and pipes the raw
-# markdown on stdin. Set to empty to render markdown files with delta instead.
-markdown_renderer.command = ["mdcat", "--paging=never", "--ansi", "--hard-breaks"]
+# A command to render markdown files in the file view (`.`), and newly added
+# markdown files in diffs while the `render-markdown` feature is enabled (`#`).
+# When empty, delta draws markdown files as it draws any other file. The command
+# must write OSC 1717 records on its rows
+# (https://github.com/stefanhaller/diff-line-metadata-spec), as
+# dandavison/mdcat does; glow and released mdcat do not. Gitu adds
+# `--columns <width>` and `--file-name <path>`, sets `OSC1717=V1`, and pipes the
+# raw markdown on stdin. Example: mdcat --paging=never --ansi --hard-breaks
+markdown_renderer.command = []
 
 # Run no command that changes the repository (stage, discard, apply, commit,
 # rebase, fetch, ...), and hide them, and save nothing chosen in-session (a

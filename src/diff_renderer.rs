@@ -428,7 +428,7 @@ pub(crate) fn is_markdown_path(path: &str) -> bool {
 pub(crate) fn check_markdown(command: &[String]) -> Result<(), String> {
     let Some((program, args)) = command.split_first() else {
         return Err(
-            "No command runs the markdown renderer: set general.markdown_renderer.command"
+            "No markdown renderer is set: set markdown-renderer-command in git config's [delta] section"
                 .to_owned(),
         );
     };

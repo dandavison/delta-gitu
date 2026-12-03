@@ -9,7 +9,8 @@ pub struct Args {
     #[command(subcommand)]
     pub command: Option<Commands>,
 
-    /// Open a file directly in the file view.
+    /// Open a file directly in the file view. Markdown files are drawn by delta, or by
+    /// `markdown-renderer-command` in git config's [delta] section if set: see `--show-config`.
     pub file: Option<PathBuf>,
 
     /// Project root directory for workspace threads when opening a file outside a git repository.
