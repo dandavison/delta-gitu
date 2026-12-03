@@ -615,7 +615,7 @@ fn review_show_says_where_an_outdated_thread_was() {
     setup(&mut ctx);
     let mut app = init_app(&mut ctx);
     ctx.update(&mut app, keys("RR/new<enter>ihello<ctrl+s>"));
-    commit(&ctx.dir, "lines.txt", "keep\nnewer\nkeep\n");
+    commit(&ctx.dir, "lines.txt", "keep\nkeep\n");
 
     let markdown = review_cli(&ctx.dir, &["show"]);
 

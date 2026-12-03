@@ -113,6 +113,9 @@ pub(crate) struct Thread {
     pub path: String,
     /// The line the thread is on, or `None` for a file-level or outdated thread.
     pub line: Option<(Side, u32)>,
+    /// Whether `line` was matched by surrounding context after the anchored line's text changed
+    /// (kept in place for display, but not strictly matched for posting to a forge).
+    pub anchor_changed: bool,
     /// For a thread on several lines, the first, numbered as `line` is; `line` is the last.
     pub start_line: Option<u32>,
     pub subject: Subject,
@@ -120,6 +123,14 @@ pub(crate) struct Thread {
     /// Whether the thread was on GitHub and has been deleted there, leaving only draft replies.
     pub deleted_on_github: bool,
     pub comments: Vec<Comment>,
+}
+
+impl Thread {
+    /// The line the thread is strictly anchored to (exact text match), as required for posting to
+    /// a forge. Returns `None` if the line is gone or only matched fuzzily (`anchor_changed`).
+    pub fn exact_line(&self) -> Option<(Side, u32)> {
+        (!self.anchor_changed).then_some(self.line).flatten()
+    }
 }
 
 #[derive(Clone, Debug)]

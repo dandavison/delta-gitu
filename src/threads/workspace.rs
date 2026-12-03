@@ -643,7 +643,7 @@ impl ThreadsBackend for WorkspaceThreads {
         let mut threads = Vec::with_capacity(file.threads.len());
         for thread in file.threads {
             let anchor = &thread.anchor;
-            let line = if matches!(
+            let located = if matches!(
                 thread.subject,
                 Subject::File | Subject::Review | Subject::Walkthrough
             ) || anchor.text.is_empty()
@@ -653,8 +653,10 @@ impl ThreadsBackend for WorkspaceThreads {
                 if !files.contains_key(&anchor.path) {
                     files.insert(anchor.path.clone(), self.file_lines(&anchor.path)?);
                 }
-                locate(anchor, &files[&anchor.path]).map(|n| (Side::New, n))
+                locate(anchor, &files[&anchor.path])
             };
+            let line = located.map(|l| (Side::New, l.line));
+            let anchor_changed = located.is_some_and(|l| !l.exact);
             let start_line = anchor
                 .start_line
                 .zip(line)
@@ -684,6 +686,7 @@ impl ThreadsBackend for WorkspaceThreads {
                 id: thread.id,
                 path: thread.anchor.path,
                 line,
+                anchor_changed,
                 start_line,
                 subject: thread.subject,
                 resolved: thread.resolved,

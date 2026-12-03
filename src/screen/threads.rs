@@ -854,6 +854,9 @@ fn thread_rows(
         }),
         Some(_) => {}
     }
+    if thread.anchor_changed {
+        notes.push("anchor changed".to_owned());
+    }
     if thread.resolved {
         notes.push("resolved".to_owned());
     }

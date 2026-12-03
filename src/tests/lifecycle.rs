@@ -187,6 +187,7 @@ impl GitHub for User {
                 id: t.id.clone(),
                 path: FILE.to_owned(),
                 line: (!t.outdated && !t.file).then_some((Side::New, t.line)),
+                anchor_changed: false,
                 start_line: None,
                 subject: if t.file { Subject::File } else { Subject::Line },
                 resolved: false,

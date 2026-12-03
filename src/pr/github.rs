@@ -929,6 +929,7 @@ fn parse_threads(output: &str) -> serde_json::Result<Vec<Thread>> {
                 id: node.id,
                 path: node.path,
                 line: node.line.map(|line| (side, line)),
+                anchor_changed: false,
                 start_line: node.start_line,
                 subject: if node.subject_type == "FILE" {
                     Subject::File

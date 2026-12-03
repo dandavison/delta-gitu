@@ -689,7 +689,7 @@ impl LocalBackend {
             if !ids.contains(&thread.id) {
                 continue;
             }
-            let anchor = match thread.line {
+            let anchor = match thread.exact_line() {
                 Some((side, line)) => {
                     let commit = match side {
                         Side::New => head,
@@ -824,7 +824,7 @@ impl LocalBackend {
     pub fn unpushable(&self, threads: &[Thread]) -> Res<HashSet<String>> {
         let mut ids = HashSet::new();
         for thread in threads {
-            if let Some(line) = thread.line
+            if let Some(line) = thread.exact_line()
                 && !self.in_diff(&thread.path, line)?
             {
                 ids.insert(thread.id.clone());
@@ -1040,22 +1040,25 @@ impl LocalBackend {
                 Side::New => head,
                 Side::Old => merge_base,
             };
-            let line = if matches!(
+            let (line, anchor_changed) = if matches!(
                 thread.subject,
                 Subject::File | Subject::Review | Subject::Walkthrough
             ) || anchor.text.is_empty()
             {
                 // A thread on a whole file has no line, nor one fetched from GitHub already
                 // outdated.
-                None
+                (None, false)
             } else if anchor.commit == commit.to_string() {
-                Some(anchor.line)
+                (Some(anchor.line), false)
             } else {
                 let key = (commit, anchor.path.clone());
                 if !files.contains_key(&key) {
                     files.insert(key.clone(), self.file_lines(commit, &anchor.path)?);
                 }
-                locate(anchor, &files[&key])
+                match locate(anchor, &files[&key]) {
+                    Some(located) => (Some(located.line), !located.exact),
+                    None => (None, false),
+                }
             };
             // A thread on several lines keeps as many, ending where its line now is.
             let start_line = line.and_then(|line| {
@@ -1066,6 +1069,7 @@ impl LocalBackend {
                 id: thread.id.clone(),
                 path: thread.anchor.path.clone(),
                 line: line.map(|line| (thread.anchor.side, line)),
+                anchor_changed,
                 start_line,
                 subject: thread.subject,
                 resolved: thread.resolved,
@@ -1126,7 +1130,10 @@ impl LocalBackend {
         let lines: HashMap<String, Option<(Side, u32)>> = self
             .threads()?
             .into_iter()
-            .map(|t| (t.id, t.line))
+            .map(|t| {
+                let exact = t.exact_line();
+                (t.id, exact)
+            })
             .collect();
         let mut comments = vec![];
         for thread in &file.threads {
@@ -1272,7 +1279,7 @@ impl LocalBackend {
         };
         let mut anchors = HashMap::new();
         for thread in &threads {
-            let anchor = match thread.line {
+            let anchor = match thread.exact_line() {
                 // On a whole file: it has no line.
                 _ if thread.subject == Subject::File => Anchor {
                     path: thread.path.clone(),
@@ -1606,7 +1613,7 @@ impl LocalBackend {
                 .threads()?
                 .into_iter()
                 .find(|t| t.comments.first().is_some_and(|c| c.id == comment_id))
-            && let Some(line) = thread.line
+            && let Some(line) = thread.exact_line()
             && !self.in_diff(&thread.path, line)?
         {
             return Err(Error::LocalPr(format!(

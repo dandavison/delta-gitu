@@ -225,11 +225,48 @@ pub(crate) fn build_anchor(
 
 /// The 1-based line number that `anchor`'s line is in `lines`: of the lines matching its text,
 /// the one with the most matching surrounding lines, and of those the nearest to `anchor.line`.
-pub(crate) fn locate(anchor: &Anchor, lines: &[String]) -> Option<u32> {
+/// Where an anchor was found in a file's lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Located {
+    /// 1-based line number.
+    pub line: u32,
+    /// Whether the line's text still matches `anchor.text` exactly (required for forge posting).
+    pub exact: bool,
+}
+
+/// Whether `a` and `b` share meaningful text (prefix match or word overlap), used to distinguish
+/// an edited line from an unrelated neighbor when matching at file boundaries or with one-sided
+/// context.
+fn text_overlap(a: &str, b: &str) -> bool {
+    let a = a.trim();
+    let b = b.trim();
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if b.starts_with(a) || a.starts_with(b) {
+        return true;
+    }
+    let words_a: Vec<&str> = a.split_whitespace().collect();
+    let words_b: Vec<&str> = b.split_whitespace().collect();
+    let (shorter, longer) = if words_a.len() <= words_b.len() {
+        (&words_a, &words_b)
+    } else {
+        (&words_b, &words_a)
+    };
+    let shared: Vec<&str> = shorter
+        .iter()
+        .copied()
+        .filter(|w| longer.contains(w))
+        .collect();
+    let enough_words = shared.len() >= 2 || shared.iter().any(|w| w.len() >= 4);
+    enough_words && shared.len() * 2 >= shorter.len()
+}
+
+pub(crate) fn locate(anchor: &Anchor, lines: &[String]) -> Option<Located> {
     let [text] = anchor.text.as_slice() else {
         return None;
     };
-    let surrounding = |i: usize| {
+    let context_matches = |i: usize| -> (usize, usize) {
         let before = anchor
             .before
             .iter()
@@ -243,15 +280,46 @@ pub(crate) fn locate(anchor: &Anchor, lines: &[String]) -> Option<u32> {
             .enumerate()
             .filter(|(k, line)| lines.get(i + k + 1) == Some(line))
             .count();
-        before + after
+        (before, after)
     };
-    let line = (0..lines.len())
+    if let Some(line) = (0..lines.len())
         .filter(|&i| lines[i] == *text)
         .max_by_key(|&i| {
+            let (before, after) = context_matches(i);
             let distance = (i + 1).abs_diff(anchor.line as usize);
-            (surrounding(i), std::cmp::Reverse(distance))
+            (before + after, std::cmp::Reverse(distance))
+        })
+    {
+        return u32::try_from(line + 1)
+            .ok()
+            .map(|line| Located { line, exact: true });
+    }
+    // Exact line text no longer exists (e.g. the line was edited in place). Try to keep the thread
+    // in place by matching surrounding context: both sides bracketing a line, or one side + strong
+    // text overlap.
+    let line = (0..lines.len())
+        .filter(|&i| {
+            let (before, after) = context_matches(i);
+            let bracketed = before > 0 && after > 0;
+            let boundary_with_overlap = match (anchor.before.is_empty(), anchor.after.is_empty()) {
+                (true, true) => lines.len() == 1 && text_overlap(text, &lines[i]),
+                (true, false) => i == 0 && after > 0 && text_overlap(text, &lines[i]),
+                (false, true) => {
+                    i + 1 == lines.len() && before > 0 && text_overlap(text, &lines[i])
+                }
+                (false, false) => (before > 0 || after > 0) && text_overlap(text, &lines[i]),
+            };
+            bracketed || boundary_with_overlap
+        })
+        .max_by_key(|&i| {
+            let (before, after) = context_matches(i);
+            let overlap = usize::from(text_overlap(text, &lines[i]));
+            let distance = (i + 1).abs_diff(anchor.line as usize);
+            (before + after, overlap, std::cmp::Reverse(distance))
         })?;
-    u32::try_from(line + 1).ok()
+    u32::try_from(line + 1)
+        .ok()
+        .map(|line| Located { line, exact: false })
 }
 
 /// Normalize text for matching plain-text quotes against markdown lines: strip common inline
@@ -475,10 +543,17 @@ pub(crate) fn threads_markdown(mut threads: Vec<MarkdownThread>) -> String {
             _ if thread.subject == Subject::Review => "Review".to_owned(),
             _ if thread.subject == Subject::Walkthrough => "Walkthrough".to_owned(),
             _ if thread.subject == Subject::File => format!("{} (file)", thread.path),
-            (Some((_, n)), _) => match thread.start_line {
-                Some(start) => format!("{}:{start}-{n}{old}", thread.path),
-                None => format!("{}:{n}{old}", thread.path),
-            },
+            (Some((_, n)), _) => {
+                let changed = if thread.anchor_changed {
+                    " (anchor changed)"
+                } else {
+                    ""
+                };
+                match thread.start_line {
+                    Some(start) => format!("{}:{start}-{n}{old}{changed}", thread.path),
+                    None => format!("{}:{n}{old}{changed}", thread.path),
+                }
+            }
             (None, Some(n)) => format!("{} (outdated: was line {n}{old})", thread.path),
             (None, None) => format!("{} (outdated)", thread.path),
         };

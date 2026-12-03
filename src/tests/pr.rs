@@ -541,6 +541,7 @@ pub(super) fn thread(
         id: id.to_owned(),
         path: "lines.txt".to_owned(),
         line,
+        anchor_changed: false,
         start_line: None,
         subject: Subject::Line,
         resolved,
