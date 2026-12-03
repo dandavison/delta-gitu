@@ -145,16 +145,14 @@ impl GitCommand {
         }
     }
 
-    /// Whether the new (`b/`) side of this command's diff is the working tree
-    /// (e.g. `git diff`, `git diff HEAD`, `git diff main -- path`), so workspace
-    /// threads anchored to working-tree files apply to it.
+    /// Whether this command diffs local uncommitted changes (working tree or staged index, e.g.
+    /// `git diff`, `git diff HEAD`, `git diff --cached`), so workspace threads apply to it.
     pub(crate) fn is_workdir_diff(&self, repo: &git2::Repository) -> bool {
         if self.subcommand() != "diff" {
             return false;
         }
         let args: Vec<&str> = self.arguments().take_while(|arg| *arg != "--").collect();
-        if args.contains(&"--cached") || args.contains(&"--staged") || args.contains(&"--no-index")
-        {
+        if args.contains(&"--no-index") {
             return false;
         }
         let mut revs = 0usize;

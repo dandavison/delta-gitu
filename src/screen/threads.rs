@@ -70,18 +70,19 @@ pub(crate) fn with_threads(
     let mut lines: HashMap<(String, Side, u32), usize> = HashMap::new();
     let mut files: HashMap<String, usize> = HashMap::new();
     let mut walkthrough_anchors: HashMap<String, usize> = HashMap::new();
-    let mut path_of: HashMap<usize, Option<String>> = HashMap::new();
-    let mut hunk_lines: HashMap<(usize, usize), NumberedLines> = HashMap::new();
-    // The hunk, by file and hunk index, of each row a thread can go under.
-    let mut hunk_of: HashMap<usize, (usize, usize)> = HashMap::new();
+    let mut path_of: HashMap<(usize, usize), Option<String>> = HashMap::new();
+    let mut unstaged_paths: HashSet<String> = HashSet::new();
+    let mut hunk_lines: HashMap<(usize, usize, usize), NumberedLines> = HashMap::new();
+    // The hunk, by diff pointer, file and hunk index, of each row a thread can go under.
+    let mut hunk_of: HashMap<usize, (usize, usize, usize)> = HashMap::new();
     // Where the right column starts in each hunk the renderer draws side by side: the first column
     // past 0 that a record of one of its rows starts at. A hunk with none is drawn unified.
-    let mut split: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut split: HashMap<(usize, usize, usize), usize> = HashMap::new();
     /// A line's row: its depth, its lines and its hunk.
     struct LineRow {
         depth: usize,
         keys: Vec<(String, Side, u32)>,
-        hunk: (usize, usize),
+        hunk: (usize, usize, usize),
     }
     let mut last_line: Option<LineRow> = None;
     let mut last_walkthrough: Option<(String, usize)> = None;
@@ -127,13 +128,21 @@ pub(crate) fn with_threads(
         else {
             continue;
         };
-        if pr.pr().is_none() && diff.diff_type == crate::git::diff::DiffType::IndexToTree {
-            continue;
-        }
+        let diff_ptr = Rc::as_ptr(diff) as usize;
         let Some(path) = path_of
-            .entry(*file_i)
+            .entry((diff_ptr, *file_i))
             .or_insert_with(|| {
-                Some(pr::file_path(diff, *file_i)).filter(|path| paths.contains(path.as_str()))
+                let path = pr::file_path(diff, *file_i);
+                if pr.pr().is_none() {
+                    if diff.diff_type == crate::git::diff::DiffType::WorkdirToIndex {
+                        unstaged_paths.insert(path.clone());
+                    } else if diff.diff_type == crate::git::diff::DiffType::IndexToTree
+                        && unstaged_paths.contains(&path)
+                    {
+                        return None;
+                    }
+                }
+                Some(path).filter(|path| paths.contains(path.as_str()))
             })
             .clone()
         else {
@@ -151,7 +160,7 @@ pub(crate) fn with_threads(
                 record_columns,
                 ..
             } => {
-                let hunk = (*file_i, *hunk_i);
+                let hunk = (diff_ptr, *file_i, *hunk_i);
                 if let Some(&column) = record_columns.iter().filter(|&&column| column > 0).min() {
                     split
                         .entry(hunk)
@@ -226,15 +235,9 @@ pub(crate) fn with_threads(
             ItemData::Delta { diff, file_i, .. } | ItemData::HunkLine { diff, file_i, .. } => {
                 Some((Rc::as_ptr(diff) as usize, *file_i))
             }
-            _ => hunk_of.get(&idx).and_then(|&(file_i, _)| {
-                // Find the owning diff pointer from the hunk's first line above `idx`.
-                items[..idx].iter().rev().find_map(|item| match &item.data {
-                    ItemData::HunkLine {
-                        diff, file_i: f, ..
-                    } if *f == file_i => Some((Rc::as_ptr(diff) as usize, file_i)),
-                    _ => None,
-                })
-            }),
+            _ => hunk_of
+                .get(&idx)
+                .map(|&(diff_ptr, file_i, _)| (diff_ptr, file_i)),
         };
         if let Some(key) = key {
             let n: usize = placed

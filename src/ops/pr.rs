@@ -579,10 +579,13 @@ fn show_pr_at(
 pub(crate) struct OpenFile;
 impl OpTrait for OpenFile {
     fn get_action(&self, target: &ItemData) -> Option<Action> {
-        let under_cursor = file_of(target).map(|(diff, file_i)| {
-            let line = line_of(target).map(|(_, line)| line);
-            (pr::file_path(diff, file_i), line)
-        });
+        let under_cursor = match target {
+            ItemData::Untracked(path) => Some((path.to_string_lossy().into_owned(), None)),
+            _ => file_of(target).map(|(diff, file_i)| {
+                let line = line_of(target).map(|(_, line)| line);
+                (pr::file_path(diff, file_i), line)
+            }),
+        };
         Some(Rc::new(move |app, term| {
             let (path, line) = match (&under_cursor, app.screen().file.is_some()) {
                 (Some(under_cursor), false) => under_cursor.clone(),
@@ -1721,6 +1724,19 @@ fn line_of(target: &ItemData) -> Option<(Side, u32)> {
     })
 }
 
+/// Whether `path` has unstaged working-tree edits (so its staged index version differs from the
+/// file on disk).
+fn has_unstaged_changes(repo: &git2::Repository, path: &str) -> bool {
+    repo.status_file(std::path::Path::new(path)).is_ok_and(|s| {
+        s.intersects(
+            git2::Status::WT_MODIFIED
+                | git2::Status::WT_DELETED
+                | git2::Status::WT_TYPECHANGE
+                | git2::Status::WT_RENAMED,
+        )
+    })
+}
+
 /// Write a comment in a box in the diff: on a thread, a reply in it, whoever wrote its comments;
 /// on a diff line, a new comment on it. On the box, or anywhere while it holds text, go back to it,
 /// rather than lose what was written. `e` edits a comment (see [`EditComment`]).
@@ -1756,8 +1772,9 @@ impl OpTrait for WriteComment {
                 })
             }
         };
-        let is_staged = file_of(target)
-            .is_some_and(|(diff, _)| diff.diff_type == crate::git::diff::DiffType::IndexToTree);
+        let staged_path = file_of(target)
+            .filter(|(diff, _)| diff.diff_type == crate::git::diff::DiffType::IndexToTree)
+            .map(|(diff, file_i)| pr::file_path(diff, file_i));
         Some(Rc::new(move |app, term| {
             let Some(pr) = app.screen().threads.clone() else {
                 app.display_error(NO_REVIEW);
@@ -1770,9 +1787,14 @@ impl OpTrait for WriteComment {
                 return Ok(());
             };
             if pr.backend.as_workspace().is_some() {
-                if is_staged {
+                if let Some(path) = &staged_path
+                    && app
+                        .state
+                        .repo()
+                        .is_ok_and(|repo| has_unstaged_changes(&repo, path))
+                {
                     app.display_error(
-                        "Can't comment on staged changes: comments anchor to working-tree files",
+                        "File has unstaged changes: comment in Unstaged changes or press . to open the file",
                     );
                     return Ok(());
                 }
@@ -1784,7 +1806,7 @@ impl OpTrait for WriteComment {
                     }
                 ) {
                     app.display_error(
-                        "Can't comment on a deleted line here: comment on an added or context line, or on the file header",
+                        "Can't comment on a deleted line: comment on an added or context line, or on the file header",
                     );
                     return Ok(());
                 }
