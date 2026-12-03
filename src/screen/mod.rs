@@ -393,19 +393,23 @@ impl Screen {
         Ok(screen)
     }
 
-    /// Attach `threads` (workspace files or a PR) to this screen, its rows having been rendered
-    /// narrower than the screen by [`crate::threads::FILE_PREFIX_WIDTH`].
+    /// Attach `threads` (workspace files or a PR) to this screen. For a PR, its rows were rendered
+    /// narrower than the screen by [`crate::threads::FILE_PREFIX_WIDTH`] to leave room for Viewed
+    /// checkboxes.
     pub(crate) fn show_threads(&mut self, threads: Rc<crate::threads::OpenThreads>) {
-        self.size.0 += crate::threads::FILE_PREFIX_WIDTH;
-        self.rendered_width += crate::threads::FILE_PREFIX_WIDTH;
+        if threads.pr().is_some() {
+            self.size.0 += crate::threads::FILE_PREFIX_WIDTH;
+            self.rendered_width += crate::threads::FILE_PREFIX_WIDTH;
+        }
         self.threads = Some(threads);
     }
 
     fn params(&self) -> RenderParams {
-        let prefix = self
-            .threads
-            .as_ref()
-            .map_or(0, |_| crate::threads::FILE_PREFIX_WIDTH);
+        let prefix = if self.threads.as_ref().is_some_and(|t| t.pr().is_some()) {
+            crate::threads::FILE_PREFIX_WIDTH
+        } else {
+            0
+        };
         RenderParams {
             size: (self.size.0.saturating_sub(prefix), self.size.1),
             features: Rc::clone(&self.features),
@@ -1147,9 +1151,22 @@ impl Screen {
 
     /// Add rows of gitu's own to those built with `decorate`, now and each time they are built.
     pub(crate) fn set_decorate(&mut self, decorate: crate::screen::pager::Decorate) {
-        self.undecorated = std::mem::take(&mut self.items);
+        self.undecorated = if self.empty {
+            vec![]
+        } else {
+            std::mem::take(&mut self.items)
+        };
         self.decorate = Some(decorate);
         self.redecorate();
+    }
+
+    pub(crate) fn clear_decorate(&mut self) {
+        if self.decorate.take().is_some() {
+            let items = std::mem::take(&mut self.undecorated);
+            self.install_items(items);
+            self.invalidate();
+            self.update_cursor();
+        }
     }
 
     /// Apply the screen's decoration again to the rows as they were built, without building
@@ -2492,6 +2509,7 @@ fn layout_item<'a>(layout: &mut UiTree<'a>, screen: &'a Screen, hide_cursor: boo
 
         let item = &screen.items[line.item_index];
         if let (Some(threads), ItemData::Delta { diff, file_i, .. }) = (&screen.threads, &item.data)
+            && threads.pr().is_some()
         {
             let path = crate::threads::file_path(diff, *file_i);
             layout.row(opts(), |layout| {

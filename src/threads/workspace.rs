@@ -699,7 +699,13 @@ impl ThreadsBackend for WorkspaceThreads {
         Ok(ADDED_LOCAL)
     }
 
-    fn comment(&self, path: &str, (_side, line): (Side, u32), body: &str) -> Res<String> {
+    fn comment(&self, path: &str, (side, line): (Side, u32), body: &str) -> Res<String> {
+        if side == Side::Old {
+            return Err(Error::Threads(
+                "Can't comment on a deleted line here: comment on an added or context line, or on the file header"
+                    .to_owned(),
+            ));
+        }
         self.add_comment(path, line, body)
     }
 

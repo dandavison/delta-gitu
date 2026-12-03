@@ -417,8 +417,9 @@ fn is_thread(data: &ItemData) -> bool {
 /// in the other prompts, enter or right goes to the thread under the cursor, and esc clears what was
 /// typed, or, with nothing typed, closes the view.
 fn show_threads(app: &mut App, term: &mut Term) -> Res<()> {
-    // With no threads on screen, the current branch's PR is opened, as `O O` opens it.
-    if app.screen().threads.is_none() {
+    // With no threads on screen (or on the status screen, which carries workspace threads for its
+    // unstaged diff), open the current branch's review, as `R R` does.
+    if app.screen().threads.is_none() || app.screen().is_status {
         open_current(app, term, None)?;
     }
     let threads = app.screen().threads.clone().expect("threads just opened");
@@ -645,6 +646,78 @@ fn pick_file(app: &mut App, term: &mut Term) -> Res<Option<String>> {
     }
 }
 
+/// Build the decorator that inserts workspace threads and the comment editor into a screen's rows.
+pub(crate) fn workspace_decorator(
+    threads: Rc<OpenThreads>,
+    config_dir: std::path::PathBuf,
+) -> screen::pager::Decorate {
+    Rc::new(move |params, items| {
+        let config = &params.config;
+        let options = comment_options(&threads, config, &config_dir, &params.features);
+        let layout = screen::threads::Layout {
+            width: params.width(),
+            top_margin: config.general.pr_summary_top_margin,
+        };
+        let error_style = Style::from(&config.style.error_msg);
+        let summary_style = Style::from(&config.style.pr_summary);
+        screen::threads::with_threads(
+            items,
+            &threads,
+            layout,
+            &options,
+            summary_style,
+            error_style,
+        )
+    })
+}
+
+/// Open workspace threads for `repo`'s working tree, returning the threads handle and its screen
+/// decorator.
+pub(crate) fn open_workspace_threads(
+    repo: &git2::Repository,
+) -> Res<(Rc<OpenThreads>, screen::pager::Decorate)> {
+    let backend = WorkspaceThreads::for_repo(repo)?;
+    let threads = Rc::new(OpenThreads::for_workspace(Rc::new(backend))?);
+    let config_dir = repo.workdir().unwrap_or(repo.path()).to_path_buf();
+    let decorator = workspace_decorator(Rc::clone(&threads), config_dir);
+    Ok((threads, decorator))
+}
+
+/// Attach `repo`'s workspace threads to `screen` and decorate its rows with them.
+pub(crate) fn attach_workspace_threads(
+    screen: &mut screen::Screen,
+    repo: &git2::Repository,
+) -> Res<()> {
+    let (threads, decorator) = open_workspace_threads(repo)?;
+    screen.show_threads(threads);
+    screen.set_decorate(decorator);
+    Ok(())
+}
+
+/// After `:` edits a pager screen's git command, attach workspace threads if the new command diffs
+/// the working tree, or detach them if it no longer does. Leaves PR screens untouched.
+pub(crate) fn sync_workspace_threads(
+    screen: &mut screen::Screen,
+    repo: &git2::Repository,
+) -> Res<()> {
+    if screen.threads.as_ref().is_some_and(|t| t.pr().is_some()) {
+        return Ok(());
+    }
+    let wants_workspace = screen.config.general.experimental
+        && repo.workdir().is_some()
+        && screen
+            .git_command
+            .as_ref()
+            .is_some_and(|git| git.borrow().is_workdir_diff(repo));
+    if wants_workspace && screen.threads.is_none() {
+        attach_workspace_threads(screen, repo)?;
+    } else if !wants_workspace && screen.threads.is_some() {
+        screen.threads = None;
+        screen.clear_decorate();
+    }
+    Ok(())
+}
+
 /// Build the file view screen for `disk_path` (displayed as `display_path` relative to `root`), at
 /// `line` if given, with workspace threads under their lines when experimental features are
 /// enabled. Works with or without a git repository.
@@ -652,7 +725,7 @@ pub(crate) fn file_screen(
     config: Arc<crate::config::Config>,
     repo: Option<Rc<git2::Repository>>,
     root: std::path::PathBuf,
-    mut params: crate::items::RenderParams,
+    params: crate::items::RenderParams,
     disk_path: std::path::PathBuf,
     display_path: String,
     line: Option<u32>,
@@ -664,33 +737,14 @@ pub(crate) fn file_screen(
     let mut screen = if config.general.experimental {
         let backend = WorkspaceThreads::new(root, repo.as_deref())?;
         let threads = Rc::new(OpenThreads::for_workspace(Rc::new(backend))?);
-        let decor_threads = Rc::clone(&threads);
-        params.size.0 = params.size.0.saturating_sub(pr::FILE_PREFIX_WIDTH);
+        let decorator = workspace_decorator(Rc::clone(&threads), config_dir);
         let mut screen = screen::pager::whole(
             Arc::clone(&config),
             repo,
             params,
             disk_path,
             display_path.clone(),
-            Rc::new(move |params, items| {
-                let config = &params.config;
-                let options =
-                    comment_options(&decor_threads, config, &config_dir, &params.features);
-                let layout = screen::threads::Layout {
-                    width: params.width(),
-                    top_margin: config.general.pr_summary_top_margin,
-                };
-                let error_style = Style::from(&config.style.error_msg);
-                let summary_style = Style::from(&config.style.pr_summary);
-                screen::threads::with_threads(
-                    items,
-                    &decor_threads,
-                    layout,
-                    &options,
-                    summary_style,
-                    error_style,
-                )
-            }),
+            decorator,
         )?;
         screen.show_threads(threads);
         screen
@@ -1702,6 +1756,8 @@ impl OpTrait for WriteComment {
                 })
             }
         };
+        let is_staged = file_of(target)
+            .is_some_and(|(diff, _)| diff.diff_type == crate::git::diff::DiffType::IndexToTree);
         Some(Rc::new(move |app, term| {
             let Some(pr) = app.screen().threads.clone() else {
                 app.display_error(NO_REVIEW);
@@ -1713,6 +1769,26 @@ impl OpTrait for WriteComment {
                 );
                 return Ok(());
             };
+            if pr.backend.as_workspace().is_some() {
+                if is_staged {
+                    app.display_error(
+                        "Can't comment on staged changes: comments anchor to working-tree files",
+                    );
+                    return Ok(());
+                }
+                if matches!(
+                    target,
+                    EditorTarget::Line {
+                        line: (Side::Old, _),
+                        ..
+                    }
+                ) {
+                    app.display_error(
+                        "Can't comment on a deleted line here: comment on an added or context line, or on the file header",
+                    );
+                    return Ok(());
+                }
+            }
             confirm_finished_pr(app, term, &pr)?;
             *pr.editor.borrow_mut() = Some(CommentEditor {
                 target,

@@ -2620,8 +2620,8 @@ fn the_help_lists_no_pr_keys_outside_a_pr() {
     let mut ctx = setup_clone!();
     ctx.debug = false;
     commit(&ctx.dir, "file", "a\n");
-    fs::write(ctx.dir.join("file"), "b\n").unwrap();
-    let mut app = ctx.init_app_as_pager_of(&["git", "diff"]);
+    commit(&ctx.dir, "file", "b\n");
+    let mut app = ctx.init_app_as_pager_of(&["git", "show", "HEAD"]);
     ctx.update(&mut app, keys("/b<enter>"));
     ctx.resize(&mut app, &[HELP_FITS]);
 

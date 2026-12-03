@@ -59,7 +59,26 @@ fn create_decorated(
     decorate: Option<Decorate>,
 ) -> Res<Screen> {
     let source = Source::of(paged, &config.general.hide);
-    of_source(config, Some(repo), params, source, decorate)
+    let workspace = if decorate.is_none()
+        && config.general.experimental
+        && repo.workdir().is_some()
+        && source
+            .git_command()
+            .is_some_and(|git| git.borrow().is_workdir_diff(&repo))
+    {
+        Some(crate::ops::pr::open_workspace_threads(&repo)?)
+    } else {
+        None
+    };
+    let (threads, decorate) = match workspace {
+        Some((threads, decorator)) => (Some(threads), Some(decorator)),
+        None => (None, decorate),
+    };
+    let mut screen = of_source(config, Some(repo), params, source, decorate)?;
+    if let Some(threads) = threads {
+        screen.show_threads(threads);
+    }
+    Ok(screen)
 }
 
 /// A screen showing the file at `disk_path` whole (displayed as `display_path`), as a patch every

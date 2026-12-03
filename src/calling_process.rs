@@ -145,6 +145,33 @@ impl GitCommand {
         }
     }
 
+    /// Whether the new (`b/`) side of this command's diff is the working tree
+    /// (e.g. `git diff`, `git diff HEAD`, `git diff main -- path`), so workspace
+    /// threads anchored to working-tree files apply to it.
+    pub(crate) fn is_workdir_diff(&self, repo: &git2::Repository) -> bool {
+        if self.subcommand() != "diff" {
+            return false;
+        }
+        let args: Vec<&str> = self.arguments().take_while(|arg| *arg != "--").collect();
+        if args.contains(&"--cached") || args.contains(&"--staged") || args.contains(&"--no-index")
+        {
+            return false;
+        }
+        let mut revs = 0usize;
+        for arg in args.into_iter().filter(|arg| !arg.starts_with('-')) {
+            if arg.contains("..") {
+                return false;
+            }
+            if repo.revparse_single(arg).is_ok() {
+                revs += 1;
+                if revs > 1 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// The diffstat the command asks for. git takes `-U` as asking for the
     /// patch too; here it is the context of the patches a stat's files unfold
     /// to, which is how gitu writes the context it is asked for into the

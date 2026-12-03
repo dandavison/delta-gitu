@@ -127,6 +127,9 @@ pub(crate) fn with_threads(
         else {
             continue;
         };
+        if pr.pr().is_none() && diff.diff_type == crate::git::diff::DiffType::IndexToTree {
+            continue;
+        }
         let Some(path) = path_of
             .entry(*file_i)
             .or_insert_with(|| {
@@ -214,22 +217,33 @@ pub(crate) fn with_threads(
         _ => None,
     };
 
-    // Count unresolved comments per `Delta` `file_i` from what actually landed inside each span,
-    // so a file split across walkthrough steps only shows counts on the spans holding its comments.
-    let mut counts_by_file_i: HashMap<usize, usize> = HashMap::new();
+    // Count unresolved comments per `(diff, file_i)` from what actually landed inside each span,
+    // so a file split across walkthrough steps only shows counts on the spans holding its comments,
+    // and staged/unstaged diffs on the status screen do not collide on `file_i`.
+    let mut counts_by_file_i: HashMap<(usize, usize), usize> = HashMap::new();
     for (&idx, placed) in &under {
-        let file_i = match &items[idx].data {
-            ItemData::Delta { file_i, .. } | ItemData::HunkLine { file_i, .. } => Some(*file_i),
-            _ => hunk_of.get(&idx).map(|(file_i, _)| *file_i),
+        let key = match &items[idx].data {
+            ItemData::Delta { diff, file_i, .. } | ItemData::HunkLine { diff, file_i, .. } => {
+                Some((Rc::as_ptr(diff) as usize, *file_i))
+            }
+            _ => hunk_of.get(&idx).and_then(|&(file_i, _)| {
+                // Find the owning diff pointer from the hunk's first line above `idx`.
+                items[..idx].iter().rev().find_map(|item| match &item.data {
+                    ItemData::HunkLine {
+                        diff, file_i: f, ..
+                    } if *f == file_i => Some((Rc::as_ptr(diff) as usize, file_i)),
+                    _ => None,
+                })
+            }),
         };
-        if let Some(file_i) = file_i {
+        if let Some(key) = key {
             let n: usize = placed
                 .iter()
                 .filter(|t| !t.resolved)
                 .map(|t| t.comments.len())
                 .sum();
             if n > 0 {
-                *counts_by_file_i.entry(file_i).or_default() += n;
+                *counts_by_file_i.entry(key).or_default() += n;
             }
         }
     }
@@ -402,7 +416,7 @@ fn not_in_diff(
 /// row, which ends with the file's name. `width` is the width the diffstat was laid out in.
 fn with_comment_counts(
     mut items: Vec<Item>,
-    counts_by_file_i: &HashMap<usize, usize>,
+    counts_by_file_i: &HashMap<(usize, usize), usize>,
     width: usize,
     style: Style,
 ) -> Vec<Item> {
@@ -410,14 +424,17 @@ fn with_comment_counts(
     if counts_by_file_i.is_empty() {
         return items;
     }
-    let count = |_diff: &crate::git::diff::Diff, file_i: usize| {
-        counts_by_file_i.get(&file_i).copied().map(|n| {
-            let label = match n {
-                1 => "[1 comment]".to_owned(),
-                n => format!("[{n} comments]"),
-            };
-            (label, style)
-        })
+    let count = |diff: &crate::git::diff::Diff, file_i: usize| {
+        counts_by_file_i
+            .get(&(diff as *const crate::git::diff::Diff as usize, file_i))
+            .copied()
+            .map(|n| {
+                let label = match n {
+                    1 => "[1 comment]".to_owned(),
+                    n => format!("[{n} comments]"),
+                };
+                (label, style)
+            })
     };
     crate::items::label_stat_rows(&mut items, width, count);
     for item in &mut items {

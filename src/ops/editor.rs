@@ -353,6 +353,9 @@ impl OpTrait for EditGitCommand {
 
             // The edit said what context it wants, in the line it was given.
             app.state.context = None;
+            if let Ok(repo) = app.state.repo() {
+                crate::ops::pr::sync_workspace_threads(app.screen_mut(), &repo)?;
+            }
             app.rerender_screens()
         }))
     }

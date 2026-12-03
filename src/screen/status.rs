@@ -182,7 +182,10 @@ pub(crate) fn create(
     )?;
 
     screen.is_status = true;
-    screen.enable_lazy_difftastic(screen_repo);
+    screen.enable_lazy_difftastic(Rc::clone(&screen_repo));
+    if config.general.experimental && screen_repo.workdir().is_some() {
+        crate::ops::pr::attach_workspace_threads(&mut screen, &screen_repo)?;
+    }
     // Unstaged files come before staged ones, and are the only other files here.
     if screen.config.general.status_cursor_on_changes
         && let Some(file) = screen.find_item(|item| matches!(item.data, ItemData::Delta { .. }))
