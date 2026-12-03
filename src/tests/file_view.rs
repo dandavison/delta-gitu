@@ -407,6 +407,22 @@ fn markdown_file_uses_markdown_renderer_and_takes_comments_on_source_lines() {
     assert!(shown.contains("check wording"), "{shown}");
 }
 
+/// With no markdown renderer configured, the file view draws a markdown file with delta, as it
+/// does any other file, and runs no markdown renderer.
+#[test]
+fn markdown_file_is_drawn_by_delta_by_default() {
+    let mut ctx = setup_clone!();
+    setup_notes(&mut ctx);
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(&mut app, keys(".notes<enter>"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("# Notes"), "{screen}");
+    assert!(screen.contains("hello world"), "{screen}");
+    assert!(!screen.contains("mdcat"), "{screen}");
+    assert!(!screen.contains("renderer"), "{screen}");
+}
+
 /// Non-markdown files in the file view still use `diff_renderer`, not `markdown_renderer`.
 #[test]
 fn non_markdown_file_ignores_markdown_renderer() {

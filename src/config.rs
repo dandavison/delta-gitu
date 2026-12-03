@@ -834,7 +834,6 @@ pub(crate) fn init_test_config_with(experimental: bool) -> Res<Config> {
     general.refresh_on_file_change.enabled = false;
     general.status_cursor_on_changes = false;
     general.diff_renderer.command = crate::tests::helpers::ui::renderer();
-    general.markdown_renderer.command.clear();
 
     style.search_match = StyleConfigEntry {
         fg: None,
