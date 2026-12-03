@@ -1120,3 +1120,59 @@ fn dot_on_untracked_file_opens_it_directly() {
     let screen = super::pr::screen_text(&ctx);
     assert!(screen.contains("new file note"), "{screen}");
 }
+
+/// Editing the anchored line in place (e.g. an agent appending to a markdown bullet) keeps the
+/// thread under that line with an `anchor changed` annotation instead of floating it to the top as
+/// `outdated`. Deleting the line still marks it `outdated`.
+#[test]
+fn editing_anchored_line_keeps_thread_in_place_with_anchor_changed_annotation() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    commit(
+        &ctx.dir,
+        "notes.md",
+        "# Notes\n- explains what a run is.\n- next bullet.\n",
+    );
+    let mut app = init_app(&mut ctx);
+    ctx.update(
+        &mut app,
+        keys(".notes<enter>/explains what a run<enter>iexpand this<ctrl+s>"),
+    );
+
+    // Agent appends an explanation to the end of the anchored line.
+    fs::write(
+        ctx.dir.join("notes.md"),
+        "# Notes\n- explains what a run is. More detail here.\n- next bullet.\n",
+    )
+    .unwrap();
+    ctx.update(&mut app, keys("gr"));
+
+    let screen = ctx.redact_buffer();
+    let lines: Vec<&str> = screen.lines().collect();
+    let edited_pos = lines
+        .iter()
+        .position(|l| l.contains("More detail here."))
+        .expect("edited line on screen");
+    let comment_pos = lines
+        .iter()
+        .position(|l| l.contains("expand this"))
+        .expect("comment on screen");
+    assert!(
+        comment_pos > edited_pos,
+        "expected comment under edited line, got:\n{screen}"
+    );
+    assert!(screen.contains("anchor changed"), "{screen}");
+    assert!(!screen.contains("outdated"), "{screen}");
+
+    let shown = review_cli(&ctx.dir, &["show", "--workspace"]);
+    assert!(
+        shown.contains("## notes.md:2 (anchor changed)"),
+        "expected anchor changed in threads show:\n{shown}"
+    );
+
+    // Deleting the line altogether still marks the thread outdated.
+    fs::write(ctx.dir.join("notes.md"), "# Notes\n- next bullet.\n").unwrap();
+    ctx.update(&mut app, keys("gr"));
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("outdated"), "{screen}");
+}

@@ -427,12 +427,45 @@ fn a_thread_whose_line_has_gone_is_outdated() {
     let mut app = init_app(&mut ctx);
     ctx.update(&mut app, keys("RR/new<enter>ihello<ctrl+s>"));
 
-    commit(&ctx.dir, "lines.txt", "keep\nnewer\nkeep\n");
+    commit(&ctx.dir, "lines.txt", "keep\nkeep\n");
     ctx.update(&mut app, keys("gr"));
 
     let header = line_after(&ctx, "lines.txt", 0);
     assert!(header.contains("CI ["), "{}", ctx.redact_buffer());
     assert!(header.contains("outdated"), "{}", ctx.redact_buffer());
+}
+
+#[test]
+fn a_thread_whose_line_was_edited_stays_in_place_with_anchor_changed_and_posts_to_file() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    let mut app = init_app(&mut ctx);
+    ctx.update(&mut app, keys("RR/new<enter>ihello<ctrl+s>"));
+
+    commit(&ctx.dir, "lines.txt", "keep\nnewer\nkeep\n");
+    run(&ctx.dir, &["git", "push", "origin", "feature"]);
+    let github = github_at_head(&ctx);
+    app.state.github = github.clone();
+    ctx.update(&mut app, keys("gr"));
+
+    let screen = ctx.redact_buffer();
+    let header = line_after(&ctx, "+newer", 0);
+    assert!(
+        header.contains("anchor changed"),
+        "expected thread under +newer with anchor changed:\n{screen}"
+    );
+    assert!(!header.contains("outdated"), "{screen}");
+
+    // Sync still refuses to post on the edited line and posts on the file quoting the original.
+    ctx.update(&mut app, keys("Rs"));
+    let posted = github.threads.borrow();
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert_eq!(posted[0].subject, crate::pr::Subject::File);
+    assert!(
+        posted[0].comments[0].body.contains("On line 2: `new`"),
+        "{:?}",
+        posted[0].comments[0].body
+    );
 }
 
 #[test]
