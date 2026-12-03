@@ -2,7 +2,8 @@
 source: src/tests/mod.rs
 expression: ctx.redact_buffer()
 ---
-▌commit b66a0bf82020d6a386e94d0fceedec1f817d20c7                                |
+▌commit b66a0bf82020d6a386e94d0fceedec1f817d20c7 (HEAD -> main, origin/main,    |
+origin/HEAD)                                                                    |
 ▌Author: Author Name <author@email.com>                                         |
 ▌Date:   Fri Feb 16 11:11:00 2024 +0100                                         |
 ▌                                                                               |
@@ -15,11 +16,10 @@ expression: ctx.redact_buffer()
                                                                                 |
                                                                                 |
                                                                                 |
-                                                                                |
 ────────────────────────────────────────────────────────────────────────────────|
  Revert                        Arguments                                        |
  a          Abort              -e Edit commit message (--edit)                  |
  c          Continue           -E Don't edit commit message (--no-edit)         |
  V          Revert commit(s)   -s Add Signed-off-by lines (--signoff)           |
  q/esc/left Quit/Close                                                          |
-styles_hash: 26954a755510ea6e
+styles_hash: 81f5941bb1eed691

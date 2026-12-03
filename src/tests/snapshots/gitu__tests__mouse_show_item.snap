@@ -2,7 +2,7 @@
 source: src/tests/mod.rs
 expression: ctx.redact_buffer()
 ---
- commit cd4d2d1f83bf459ce16bd9dbc873ebceac849283                                |
+ commit cd4d2d1f83bf459ce16bd9dbc873ebceac849283 (HEAD -> main)                 |
  Author: Author Name <author@email.com>                                         |
  Date:   Fri Feb 16 11:11:00 2024 +0100                                         |
                                                                                 |
@@ -22,4 +22,4 @@ expression: ctx.redact_buffer()
                                                                                 |
                                                                                 |
                                                                                 |
-styles_hash: 8f05a48c89a2ab34
+styles_hash: 97050f2acba03e33

@@ -2,14 +2,14 @@
 source: src/tests/cherry_pick.rs
 expression: ctx.redact_buffer()
 ---
-▌commit b66a0bf82020d6a386e94d0fceedec1f817d20c7                                |
+▌commit b66a0bf82020d6a386e94d0fceedec1f817d20c7 (HEAD -> main, origin/main,    |
+origin/HEAD)                                                                    |
 ▌Author: Author Name <author@email.com>                                         |
 ▌Date:   Fri Feb 16 11:11:00 2024 +0100                                         |
 ▌                                                                               |
 ▌    add initial-file                                                           |
 ▌                                                                               |
 ▌    Commit body goes here                                                      |
-                                                                                |
                                                                                 |
                                                                                 |
                                                                                 |
@@ -22,4 +22,4 @@ fatal: bad revision 'Aother-branch'                                             
   exit code: 128                                                                |
   stderr:                                                                       |
   fatal: bad revision 'Aother-branch'                                           |
-styles_hash: a344d3fb57733f20
+styles_hash: 4213eae4bc389092

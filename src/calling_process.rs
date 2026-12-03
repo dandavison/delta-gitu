@@ -222,6 +222,10 @@ impl GitCommand {
     pub(crate) fn command(&self, context: Option<&str>) -> Command {
         let words = self.words(context);
         let mut command = Command::new(words[0]);
+        // Tell git its output is going to a pager so `auto` settings such as
+        // `log.decorate=auto` and `log.date=auto:...` behave as they would
+        // under a normal pager while still respecting explicit overrides.
+        command.env("GIT_PAGER_IN_USE", "true");
         // git colours what it writes to a pager, and colours a format asks for
         // (`%C(blue)`) are the user's: they reach the renderer as they would
         // in a terminal, and gitu strips them before parsing what comes back.

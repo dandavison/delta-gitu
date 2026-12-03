@@ -18,8 +18,8 @@ expression: ctx.redact_buffer()
                                                                                 |
      Commit body goes here                                                      |
                                                                                 |
- commit b66a0bf82020d6a386e94d0fceedec1f817d20c7                                |
+ commit b66a0bf82020d6a386e94d0fceedec1f817d20c7 (origin/main, origin/HEAD)     |
  Author: Author Name <author@email.com>                                         |
  Date:   Fri Feb 16 11:11:00 2024 +0100                                         |
                                                                                 |
-styles_hash: 35e4449e7d5ab2df
+styles_hash: 5d210101f2606ee3

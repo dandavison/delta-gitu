@@ -2,7 +2,7 @@
 source: src/tests/mod.rs
 expression: ctx.redact_buffer()
 ---
- commit 63244710fffb34e3080637d7715accea84eb665d                                |
+ commit 63244710fffb34e3080637d7715accea84eb665d (HEAD -> main)                 |
  Author: Author Name <author@email.com>                                         |
  Date:   Fri Feb 16 11:11:00 2024 +0100                                         |
                                                                                 |
@@ -10,7 +10,7 @@ expression: ctx.redact_buffer()
                                                                                 |
      This reverts commit b66a0bf82020d6a386e94d0fceedec1f817d20c7.              |
                                                                                 |
-▌commit b66a0bf82020d6a386e94d0fceedec1f817d20c7                                |
+▌commit b66a0bf82020d6a386e94d0fceedec1f817d20c7 (origin/main, origin/HEAD)     |
 ▌Author: Author Name <author@email.com>                                         |
 ▌Date:   Fri Feb 16 11:11:00 2024 +0100                                         |
 ▌                                                                               |
@@ -22,4 +22,4 @@ expression: ctx.redact_buffer()
                                                                                 |
 ────────────────────────────────────────────────────────────────────────────────|
 $ git revert --edit --no-edit main                                              |
-styles_hash: ea663d973a1ac795
+styles_hash: d06557324e3eb8aa

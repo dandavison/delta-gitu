@@ -2,7 +2,7 @@
 source: src/tests/mod.rs
 expression: ctx.redact_buffer()
 ---
-▌commit 0c2c6c3770546d888444cfb6a95097222494e462                                |
+▌commit 0c2c6c3770546d888444cfb6a95097222494e462 (HEAD -> main, tag: a-tag)     |
 ▌Author: Author Name <author@email.com>                                         |
 ▌Date:   Fri Feb 16 11:11:00 2024 +0100                                         |
 ▌                                                                               |
@@ -10,7 +10,7 @@ expression: ctx.redact_buffer()
 ▌                                                                               |
 ▌    Commit body goes here                                                      |
 ▌                                                                               |
- commit 223428c33e58735d072d7e76b83e9f3a317bf776                                |
+ commit 223428c33e58735d072d7e76b83e9f3a317bf776 (tag: annotated)               |
  Author: Author Name <author@email.com>                                         |
  Date:   Fri Feb 16 11:11:00 2024 +0100                                         |
                                                                                 |
@@ -18,8 +18,8 @@ expression: ctx.redact_buffer()
                                                                                 |
      Commit body goes here                                                      |
                                                                                 |
- commit b66a0bf82020d6a386e94d0fceedec1f817d20c7                                |
+ commit b66a0bf82020d6a386e94d0fceedec1f817d20c7 (origin/main, origin/HEAD)     |
  Author: Author Name <author@email.com>                                         |
  Date:   Fri Feb 16 11:11:00 2024 +0100                                         |
                                                                                 |
-styles_hash: 35e4449e7d5ab2df
+styles_hash: 5a5aa80126b4dac2

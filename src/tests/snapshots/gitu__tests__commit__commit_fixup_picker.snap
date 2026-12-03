@@ -2,7 +2,7 @@
 source: src/tests/commit.rs
 expression: ctx.redact_buffer()
 ---
-▌commit 56e408897c47b1f9895000402c34a50f06e6d24e                                |
+▌commit 56e408897c47b1f9895000402c34a50f06e6d24e (HEAD -> main)                 |
 ▌Author: Author Name <author@email.com>                                         |
 ▌Date:   Fri Feb 16 11:11:00 2024 +0100                                         |
 ▌                                                                               |
@@ -18,8 +18,8 @@ expression: ctx.redact_buffer()
                                                                                 |
      Commit body goes here                                                      |
                                                                                 |
- commit b66a0bf82020d6a386e94d0fceedec1f817d20c7                                |
+ commit b66a0bf82020d6a386e94d0fceedec1f817d20c7 (origin/main, origin/HEAD)     |
  Author: Author Name <author@email.com>                                         |
  Date:   Fri Feb 16 11:11:00 2024 +0100                                         |
                                                                                 |
-styles_hash: 35e4449e7d5ab2df
+styles_hash: 2fe46d9d7cd64fde
