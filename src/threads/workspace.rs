@@ -645,7 +645,7 @@ impl ThreadsBackend for WorkspaceThreads {
             let anchor = &thread.anchor;
             let located = if matches!(
                 thread.subject,
-                Subject::File | Subject::Review | Subject::Walkthrough
+                Subject::File | Subject::Review | Subject::Walkthrough | Subject::PrBody
             ) || anchor.text.is_empty()
             {
                 None

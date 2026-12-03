@@ -542,6 +542,18 @@ pub(crate) fn threads_markdown(mut threads: Vec<MarkdownThread>) -> String {
         let place = match (thread.line, recorded_line) {
             _ if thread.subject == Subject::Review => "Review".to_owned(),
             _ if thread.subject == Subject::Walkthrough => "Walkthrough".to_owned(),
+            (Some((_, n)), _) if thread.subject == Subject::PrBody => {
+                let changed = if thread.anchor_changed {
+                    " (anchor changed)"
+                } else {
+                    ""
+                };
+                format!("PR description:{n}{changed}")
+            }
+            (None, Some(n)) if thread.subject == Subject::PrBody && *n > 0 => {
+                format!("PR description (outdated: was line {n})")
+            }
+            _ if thread.subject == Subject::PrBody => "PR description".to_owned(),
             _ if thread.subject == Subject::File => format!("{} (file)", thread.path),
             (Some((_, n)), _) => {
                 let changed = if thread.anchor_changed {

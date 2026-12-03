@@ -189,10 +189,19 @@ pub(crate) fn with_threads(
     }
 
     let mut review_threads: Vec<&Thread> = Vec::new();
+    let mut pr_body_header_threads: Vec<&Thread> = Vec::new();
+    let mut pr_body_line_threads: HashMap<u32, Vec<&Thread>> = HashMap::new();
     let mut under: HashMap<usize, Vec<&Thread>> = HashMap::new();
     for thread in threads.iter() {
         if thread.subject == pr::Subject::Review {
             review_threads.push(thread);
+            continue;
+        }
+        if thread.subject == pr::Subject::PrBody {
+            match thread.line {
+                Some((_, n)) => pr_body_line_threads.entry(n).or_default().push(thread),
+                None => pr_body_header_threads.push(thread),
+            }
             continue;
         }
         if thread.subject == pr::Subject::Walkthrough {
@@ -269,6 +278,173 @@ pub(crate) fn with_threads(
             ..Default::default()
         });
         let panel = layout.panel(None, None);
+        let described = summary.link.as_ref().and_then(|l| l.described.as_ref());
+        let pr_title = described
+            .and_then(|d| d.title.as_deref())
+            .filter(|t| !t.trim().is_empty());
+        let pr_body = described
+            .and_then(|d| d.body.as_deref())
+            .filter(|b| !b.trim().is_empty());
+        let has_pr_body_threads = !pr_body_header_threads.is_empty()
+            || !pr_body_line_threads.is_empty()
+            || matches!(
+                editor.as_ref().map(|e| &e.target),
+                Some(EditorTarget::PrBody { .. })
+            );
+        if pr_title.is_some() || pr_body.is_some() || has_pr_body_threads {
+            let box_decoration = DecorationStyle {
+                boxed: true,
+                ..options.decoration
+            };
+            let frame = Frame::new(panel, &box_decoration);
+            let inner_panel = Panel {
+                column: 0,
+                width: frame.text_width,
+            };
+            let pad_row = |mut row: Row| -> Row {
+                let used: usize = row.iter().map(|(span, _)| span.width()).sum();
+                if used < frame.text_width {
+                    row.push((" ".repeat(frame.text_width - used), options.text));
+                }
+                frame.row(row)
+            };
+            let nest = |nested: Vec<Item>| -> Vec<Item> {
+                nested
+                    .into_iter()
+                    .map(|mut item| {
+                        if let Some(rendered) = item.rendered.take() {
+                            item.rendered = Some(Rc::new(pad_row((*rendered).clone())));
+                        }
+                        item
+                    })
+                    .collect()
+            };
+            let unresolved_body_comments: usize = pr_body_header_threads
+                .iter()
+                .chain(pr_body_line_threads.values().flatten())
+                .filter(|t| !t.resolved)
+                .map(|t| t.comments.len())
+                .sum();
+            out.extend(frame.top(hash("pr_body_top"), 0));
+            let header_label = pr_title.unwrap_or("PR description");
+            let mut header_spans =
+                vec![(header_label.to_owned(), options.text.patch(options.author))];
+            if unresolved_body_comments > 0 {
+                let word = if unresolved_body_comments == 1 {
+                    "comment"
+                } else {
+                    "comments"
+                };
+                header_spans.push((
+                    format!(" [{unresolved_body_comments} {word}]"),
+                    options.text.patch(options.count),
+                ));
+            }
+            out.push(Item {
+                id: hash("pr_body_header"),
+                depth: 0,
+                data: ItemData::PrBodyHeader,
+                rendered: Some(Rc::new(pad_row(header_spans))),
+                ..Default::default()
+            });
+            for thread in &pr_body_header_threads {
+                let in_thread = editor.as_mut().filter(|editor| match &editor.target {
+                    EditorTarget::Reply { thread_id } | EditorTarget::Edit { thread_id, .. } => {
+                        *thread_id == thread.id
+                    }
+                    _ => false,
+                });
+                out.extend(nest(thread_rows(
+                    thread,
+                    1,
+                    false,
+                    false,
+                    inner_panel,
+                    options,
+                    &decoration(thread),
+                    pulses.contains_key(&thread.id),
+                    in_thread,
+                )));
+            }
+            if let Some(editor) = editor
+                .as_mut()
+                .filter(|e| matches!(e.target, EditorTarget::PrBody { line: None }))
+            {
+                out.extend(nest(editor_rows(editor, 1, inner_panel, options)));
+            }
+            if let Some(body) = pr_body {
+                let body_lines: Vec<&str> = body.lines().collect();
+                if !body_lines.is_empty() {
+                    out.push(blank_item(hash("pr_body_sep"), 1, pad_row(vec![])));
+                    for (idx, raw_line) in body_lines.iter().enumerate() {
+                        let line_no = (idx + 1) as u32;
+                        let wrapped = wrap_plain(raw_line, frame.text_width);
+                        for (wrap_i, text) in wrapped.into_iter().enumerate() {
+                            out.push(Item {
+                                id: hash(("pr_body_line", line_no, wrap_i)),
+                                depth: 1,
+                                data: ItemData::PrBodyLine { line: line_no },
+                                rendered: Some(Rc::new(pad_row(vec![(text, options.text)]))),
+                                ..Default::default()
+                            });
+                        }
+                        if let Some(line_threads) = pr_body_line_threads.remove(&line_no) {
+                            for thread in line_threads {
+                                let in_thread =
+                                    editor.as_mut().filter(|editor| match &editor.target {
+                                        EditorTarget::Reply { thread_id }
+                                        | EditorTarget::Edit { thread_id, .. } => {
+                                            *thread_id == thread.id
+                                        }
+                                        _ => false,
+                                    });
+                                out.extend(nest(thread_rows(
+                                    thread,
+                                    2,
+                                    true,
+                                    false,
+                                    inner_panel,
+                                    options,
+                                    &decoration(thread),
+                                    pulses.contains_key(&thread.id),
+                                    in_thread,
+                                )));
+                            }
+                        }
+                        if let Some(editor) = editor.as_mut().filter(|e| {
+                            matches!(e.target, EditorTarget::PrBody { line: Some(n) } if n == line_no)
+                        }) {
+                            out.extend(nest(editor_rows(editor, 2, inner_panel, options)));
+                        }
+                    }
+                }
+            }
+            let mut leftover_lines: Vec<u32> = pr_body_line_threads.keys().copied().collect();
+            leftover_lines.sort_unstable();
+            for line_no in leftover_lines {
+                if let Some(line_threads) = pr_body_line_threads.remove(&line_no) {
+                    for thread in line_threads {
+                        let in_thread = editor.as_mut().filter(|editor| match &editor.target {
+                            EditorTarget::Reply { thread_id }
+                            | EditorTarget::Edit { thread_id, .. } => *thread_id == thread.id,
+                            _ => false,
+                        });
+                        out.extend(nest(thread_rows(
+                            thread,
+                            1,
+                            false,
+                            false,
+                            inner_panel,
+                            options,
+                            &decoration(thread),
+                            pulses.contains_key(&thread.id),
+                            in_thread,
+                        )));
+                    }
+                }
+            }
+            out.extend(frame.bottom(hash("pr_body_bottom"), 0));
+        }
         for thread in &review_threads {
             let in_thread = editor.as_mut().filter(|editor| match &editor.target {
                 EditorTarget::Reply { thread_id } | EditorTarget::Edit { thread_id, .. } => {
@@ -277,7 +453,8 @@ pub(crate) fn with_threads(
                 EditorTarget::Line { .. }
                 | EditorTarget::File { .. }
                 | EditorTarget::Review
-                | EditorTarget::Walkthrough { .. } => false,
+                | EditorTarget::Walkthrough { .. }
+                | EditorTarget::PrBody { .. } => false,
             });
             out.extend(thread_rows(
                 thread,
@@ -353,7 +530,8 @@ pub(crate) fn with_threads(
                 EditorTarget::Line { .. }
                 | EditorTarget::File { .. }
                 | EditorTarget::Review
-                | EditorTarget::Walkthrough { .. } => false,
+                | EditorTarget::Walkthrough { .. }
+                | EditorTarget::PrBody { .. } => false,
             });
             out.extend(thread_rows(
                 thread,
@@ -393,7 +571,7 @@ fn not_in_diff(
     for thread in threads {
         if matches!(
             thread.subject,
-            pr::Subject::Review | pr::Subject::Walkthrough
+            pr::Subject::Review | pr::Subject::Walkthrough | pr::Subject::PrBody
         ) {
             continue;
         }
@@ -846,6 +1024,7 @@ fn thread_rows(
     match thread.line {
         None if thread.subject == pr::Subject::Review => notes.push("review".to_owned()),
         None if thread.subject == pr::Subject::Walkthrough => notes.push("walkthrough".to_owned()),
+        None if thread.subject == pr::Subject::PrBody => notes.push("PR description".to_owned()),
         None if thread.subject == pr::Subject::File => notes.push("file".to_owned()),
         None => notes.push("outdated".to_owned()),
         Some((side, n)) if !on_line => notes.push(match side {
@@ -1050,8 +1229,12 @@ fn thread_text(thread: &Thread) -> String {
     match thread.line {
         None if thread.subject == pr::Subject::Review => words.push("review".to_owned()),
         None if thread.subject == pr::Subject::Walkthrough => words.push("walkthrough".to_owned()),
+        None if thread.subject == pr::Subject::PrBody => words.push("pr description".to_owned()),
         None if thread.subject == pr::Subject::File => words.push("file".to_owned()),
         None => words.push("outdated".to_owned()),
+        Some(_) if thread.subject == pr::Subject::PrBody => {
+            words.push("pr description".to_owned());
+        }
         Some(_) => {}
     }
     if thread.resolved {
@@ -1091,12 +1274,21 @@ fn place(
         if thread.subject == pr::Subject::Walkthrough {
             return "walkthrough".to_owned();
         }
+        if thread.subject == pr::Subject::PrBody {
+            return "PR description".to_owned();
+        }
         let what = match thread.subject {
             pr::Subject::File => "file",
-            pr::Subject::Line | pr::Subject::Review | pr::Subject::Walkthrough => "outdated",
+            pr::Subject::Line
+            | pr::Subject::Review
+            | pr::Subject::Walkthrough
+            | pr::Subject::PrBody => "outdated",
         };
         return format!("{} ({what})", thread.path);
     };
+    if thread.subject == pr::Subject::PrBody {
+        return format!("PR description:{n}");
+    }
     let old = match side {
         Side::Old => " (old side)",
         Side::New => "",
@@ -1307,6 +1499,10 @@ fn editor_body(
         EditorTarget::File { .. } => "New comment on file".to_owned(),
         EditorTarget::Review => "New comment on review".to_owned(),
         EditorTarget::Walkthrough { ref label, .. } => format!("New comment on {label}"),
+        EditorTarget::PrBody { line: Some(n) } => {
+            format!("New comment on PR description line {n}")
+        }
+        EditorTarget::PrBody { line: None } => "New comment on PR description".to_owned(),
         EditorTarget::Edit { .. } => "Edit comment".to_owned(),
     };
     let header = vec![

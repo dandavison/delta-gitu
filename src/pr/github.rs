@@ -49,6 +49,10 @@ pub(crate) struct GitHubPr {
     pub mergeable: Option<MergeableState>,
     /// Review approval status, if branch protection sets one.
     pub review_decision: Option<ReviewDecision>,
+    /// The PR's title on GitHub, if fetched.
+    pub title: Option<String>,
+    /// The PR's body (description) on GitHub, if fetched.
+    pub body: Option<String>,
 }
 
 /// Whether a PR is open, or closed, merged or not.
@@ -400,6 +404,8 @@ const UNMARK_VIEWED: &str = "mutation($id: ID!, $path: String!) {
 const PR_DETAILS: &str = "query($id: ID!) {
   node(id: $id) {
     ... on PullRequest {
+      title
+      body
       baseRefOid
       headRefOid
       isDraft
@@ -593,6 +599,8 @@ impl GitHub for Gh {
             checks: details.checks,
             mergeable: details.mergeable,
             review_decision: details.review_decision,
+            title: details.title,
+            body: details.body,
         })
     }
 
@@ -1159,6 +1167,8 @@ fn parse_viewed(output: &str) -> Result<HashMap<String, ViewedState>, String> {
 }
 
 struct PrDetails {
+    title: Option<String>,
+    body: Option<String>,
     base_oid: String,
     head_oid: String,
     commits: usize,
@@ -1180,6 +1190,10 @@ fn parse_pr_details(output: &str) -> Res<PrDetails> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Node {
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        body: Option<String>,
         base_ref_oid: String,
         head_ref_oid: String,
         is_draft: bool,
@@ -1224,6 +1238,8 @@ fn parse_pr_details(output: &str) -> Res<PrDetails> {
         .and_then(|c| c.commit.status_check_rollup)
         .map(|rollup| rollup.state);
     Ok(PrDetails {
+        title: node.title,
+        body: node.body,
         base_oid: node.base_ref_oid,
         head_oid: node.head_ref_oid,
         commits: node.commits.total_count,

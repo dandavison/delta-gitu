@@ -1601,7 +1601,7 @@ impl OpTrait for MessageAgent {
 pub(crate) struct ShowOnGithub;
 impl OpTrait for ShowOnGithub {
     fn get_action(&self, target: &ItemData) -> Option<Action> {
-        if let ItemData::PrSummary = target {
+        if let ItemData::PrSummary | ItemData::PrBodyHeader | ItemData::PrBodyLine { .. } = target {
             return Some(Rc::new(|app, _term| {
                 let Some(threads) = app.screen().threads.clone() else {
                     app.display_error(NO_REVIEW);
@@ -1752,6 +1752,8 @@ impl OpTrait for WriteComment {
             // The PR's summary has no line to comment on, but from it `i` goes back to a box
             // being written, as from a file's row.
             ItemData::PrSummary => Some(EditorTarget::Review),
+            ItemData::PrBodyHeader => Some(EditorTarget::PrBody { line: None }),
+            ItemData::PrBodyLine { line } => Some(EditorTarget::PrBody { line: Some(*line) }),
             ItemData::Header(crate::item_data::SectionHeader::Walkthrough {
                 chapter_id,
                 step,
@@ -2101,6 +2103,7 @@ fn post_comment(app: &mut App, term: &mut Term, and_message: bool) -> Res<()> {
         EditorTarget::Walkthrough {
             chapter_id, step, ..
         } => pr.backend.comment_walkthrough(chapter_id, *step, &body)?,
+        EditorTarget::PrBody { line } => pr.backend.comment_pr_body(*line, &body)?,
         EditorTarget::Edit {
             thread_id,
             comment_id,
@@ -2174,6 +2177,17 @@ fn post_comment(app: &mut App, term: &mut Term, and_message: bool) -> Res<()> {
                     })
                     .map(|t| t.id.clone())
             }
+            EditorTarget::PrBody { line } => pr
+                .threads
+                .borrow()
+                .iter()
+                .rev()
+                .find(|t| {
+                    t.subject == pr::Subject::PrBody
+                        && t.line.map(|(_, n)| n) == *line
+                        && t.comments.last().is_some_and(|c| c.body == body)
+                })
+                .map(|t| t.id.clone()),
         };
         if pr.backend.as_workspace().is_some()
             || (pr.backend.as_local().is_some() && pr.pr().and_then(|p| p.version.get()).is_some())

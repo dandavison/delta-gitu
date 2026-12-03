@@ -298,6 +298,7 @@ pub(crate) mod cli {
         match command {
             ThreadsCommand::Comment {
                 path,
+                pr_body,
                 line,
                 side,
                 agent,
@@ -310,9 +311,9 @@ pub(crate) mod cli {
                 base,
             } => {
                 let body = read_body(input, "comment")?;
-                if path.is_none() && line.is_some() {
+                if path.is_none() && !*pr_body && line.is_some() {
                     return Err(Error::LocalPr(
-                        "Couldn't comment: --line requires --path".to_owned(),
+                        "Couldn't comment: --line requires --path or --pr-body".to_owned(),
                     ));
                 }
                 match resolve_target(
@@ -358,6 +359,21 @@ pub(crate) mod cli {
                     }
                     CliTarget::Pr(pr) => {
                         let pr = with_bucket(*pr, *local, *draft);
+                        if *pr_body {
+                            if *draft {
+                                return Err(Error::LocalPr(
+                                    "PR description comments are always local-only: GitHub has no review threads on the PR description"
+                                        .to_owned(),
+                                ));
+                            }
+                            if matches!(side, ReviewSide::Old) {
+                                return Err(Error::LocalPr(
+                                    "PR description has no old side".to_owned(),
+                                ));
+                            }
+                            pr.comment_pr_body(*line, &body)?;
+                            return Ok(());
+                        }
                         match (path.as_deref(), line) {
                             (Some(path), Some(line)) => {
                                 let (side, old) = match side {

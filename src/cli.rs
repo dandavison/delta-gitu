@@ -224,7 +224,10 @@ pub enum ThreadsCommand {
         /// whole-review (or whole-workspace) local-only thread.
         #[clap(long)]
         path: Option<String>,
-        /// The line number (1-based). Omit to create a file-scoped thread.
+        /// Comment on the PR's GitHub description instead of a file (always local-only).
+        #[clap(long, conflicts_with_all = ["path", "workspace", "root"])]
+        pr_body: bool,
+        /// The line number (1-based). Omit to create a file-scoped (or whole-description) thread.
         #[clap(long)]
         line: Option<u32>,
         #[clap(long, value_enum, default_value_t = ReviewSide::New)]

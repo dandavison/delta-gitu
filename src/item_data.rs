@@ -58,6 +58,12 @@ pub(crate) enum ItemData {
     Header(SectionHeader),
     /// The summary of the PR atop its screen.
     PrSummary,
+    /// The PR description's header row (title, foldable).
+    PrBodyHeader,
+    /// One rendered row of the PR description, mapped to its 1-based source line.
+    PrBodyLine {
+        line: u32,
+    },
     /// An active `delta tui review listen` process shown in the status view.
     AgentListener {
         session: Option<String>,
@@ -111,7 +117,10 @@ impl ItemData {
     /// on it.
     pub(crate) fn kind(&self) -> &'static str {
         match self {
-            ItemData::Raw(_) | ItemData::HunkLine { .. } | ItemData::BlameCodeLine { .. } => "Line",
+            ItemData::Raw(_)
+            | ItemData::HunkLine { .. }
+            | ItemData::BlameCodeLine { .. }
+            | ItemData::PrBodyLine { .. } => "Line",
             ItemData::AllUnstaged(_) => "Unstaged changes",
             ItemData::AllStaged(_) => "Staged changes",
             ItemData::AllUntracked(_) => "Untracked files",
@@ -127,6 +136,7 @@ impl ItemData {
             ItemData::Stash { .. } => "Stash",
             ItemData::Header(_) => "Section",
             ItemData::PrSummary => "Review",
+            ItemData::PrBodyHeader => "PR description",
             ItemData::AgentListener { .. } => "Agent",
             ItemData::BranchStatus(..) => "Branch",
             ItemData::Error(_) => "Error",
@@ -146,6 +156,7 @@ impl ItemData {
                 | ItemData::Delta { .. }
                 | ItemData::Hunk { .. }
                 | ItemData::Header(_)
+                | ItemData::PrBodyHeader
                 | ItemData::BranchStatus(..)
                 // A commit (or rebase todo entry) is a section so that sibling
                 // navigation steps commit-to-commit and folding hides the extra

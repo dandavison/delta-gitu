@@ -102,6 +102,15 @@ delta tui threads show --head <branch> --base <branch>
    The line must be in the diff, which includes 3 lines of context around each change. Commenting
    on another line is an error.
 
+   To comment on the PR's GitHub description (always local-only; omit `--line` to comment on the
+   whole description):
+
+   ```sh
+   delta tui threads comment --pr-body --line 2 --agent <your-name> <<'EOF'
+   🤖 This claim does not match the implementation.
+   EOF
+   ```
+
 4. Say what the review concludes overall in your reply to the person. [NOT YET BUILT: a review's
    overall comment.]
 

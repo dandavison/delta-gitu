@@ -1032,6 +1032,7 @@ impl LocalBackend {
                 .is_some_and(|r| matches!(r.state, ReviewState::Submitted | ReviewState::Dismissed))
         };
         let Version { head, merge_base } = *version;
+        let pr_body_lines = pr_body_lines(&file);
         let mut files: HashMap<(Oid, String), Vec<String>> = HashMap::new();
         let mut threads = vec![];
         for thread in &file.threads {
@@ -1040,7 +1041,16 @@ impl LocalBackend {
                 Side::New => head,
                 Side::Old => merge_base,
             };
-            let (line, anchor_changed) = if matches!(
+            let (line, anchor_changed) = if thread.subject == Subject::PrBody {
+                if anchor.line == 0 || anchor.text.is_empty() {
+                    (None, false)
+                } else {
+                    match locate(anchor, &pr_body_lines) {
+                        Some(located) => (Some(located.line), !located.exact),
+                        None => (None, false),
+                    }
+                }
+            } else if matches!(
                 thread.subject,
                 Subject::File | Subject::Review | Subject::Walkthrough
             ) || anchor.text.is_empty()
@@ -1612,13 +1622,24 @@ impl LocalBackend {
             && let Some(thread) = self
                 .threads()?
                 .into_iter()
-                .find(|t| t.comments.first().is_some_and(|c| c.id == comment_id))
-            && let Some(line) = thread.exact_line()
-            && !self.in_diff(&thread.path, line)?
+                .find(|t| t.comments.iter().any(|c| c.id == comment_id))
         {
-            return Err(Error::LocalPr(format!(
-                "Not moved to the draft review: {UNPUSHABLE}"
-            )));
+            if matches!(
+                thread.subject,
+                Subject::Review | Subject::Walkthrough | Subject::PrBody
+            ) {
+                return Err(Error::LocalPr(
+                    "Not moved to the draft review: this thread is always local-only".to_owned(),
+                ));
+            }
+            if thread.comments.first().is_some_and(|c| c.id == comment_id)
+                && let Some(line) = thread.exact_line()
+                && !self.in_diff(&thread.path, line)?
+            {
+                return Err(Error::LocalPr(format!(
+                    "Not moved to the draft review: {UNPUSHABLE}"
+                )));
+            }
         }
         let head = self.branch_commit(&self.head)?.to_string();
         let now = chrono::Local::now().fixed_offset();
@@ -1853,6 +1874,14 @@ impl LocalBackend {
     /// The lines `thread` is on in `version`, with up to [`CONTEXT`] lines either side. For a
     /// thread whose line has gone, the lines `anchor` recorded when it was started.
     fn quote(&self, version: &Version, thread: &Thread, anchor: &Anchor) -> Res<Quote> {
+        if thread.subject == Subject::PrBody {
+            let file = self.store.read()?;
+            return Ok(crate::threads::store::quote_from_lines(
+                thread,
+                anchor,
+                &pr_body_lines(&file),
+            ));
+        }
         let Some((side, line)) = thread.line else {
             return Ok(Quote {
                 before: anchor.before.clone(),
@@ -2858,6 +2887,48 @@ impl ThreadsBackend for LocalBackend {
         Ok(ADDED_LOCAL.to_owned())
     }
 
+    fn comment_pr_body(&self, line: Option<u32>, body: &str) -> Res<String> {
+        let file = self.store.read()?;
+        let body_lines = pr_body_lines(&file);
+        let anchor = match line {
+            Some(n) => {
+                if body_lines.is_empty() {
+                    return Err(Error::LocalPr(
+                        "Couldn't comment: this PR has no description".to_owned(),
+                    ));
+                }
+                if n == 0 || n as usize > body_lines.len() {
+                    return Err(Error::LocalPr(format!(
+                        "Couldn't comment: line {n} is not in the PR description"
+                    )));
+                }
+                crate::threads::store::build_anchor(&body_lines, "", Side::New, n, String::new())
+            }
+            None => Anchor {
+                path: String::new(),
+                side: Side::New,
+                line: 0,
+                start_line: None,
+                commit: String::new(),
+                text: vec![],
+                before: vec![],
+                after: vec![],
+            },
+        };
+        self.add_comment(body, true, |threads, comment| {
+            threads.push(StoredThread {
+                id: new_id(),
+                anchor,
+                subject: Subject::PrBody,
+                resolved: false,
+                github: None,
+                comments: vec![comment],
+            });
+            true
+        })?;
+        Ok(ADDED_LOCAL.to_owned())
+    }
+
     /// A draft comment is edited locally; the user's own comment in a review copied from GitHub
     /// is edited on GitHub, and the PR's reviews fetched again.
     fn edit_comment(
@@ -3499,6 +3570,19 @@ pub(crate) struct DescribedPr {
     pub mergeable: Option<MergeableState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_decision: Option<ReviewDecision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+}
+
+fn pr_body_lines(file: &PrFile) -> Vec<String> {
+    file.github_pr
+        .as_ref()
+        .and_then(|link| link.described.as_ref())
+        .and_then(|described| described.body.as_deref())
+        .map(|body| body.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
 }
 
 impl GitHubLink {
@@ -3517,6 +3601,8 @@ impl GitHubLink {
                 checks: pr.checks,
                 mergeable: pr.mergeable,
                 review_decision: pr.review_decision,
+                title: pr.title.clone(),
+                body: pr.body.clone(),
             }),
         }
     }
@@ -3537,6 +3623,8 @@ impl GitHubLink {
             checks: described.checks,
             mergeable: described.mergeable,
             review_decision: described.review_decision,
+            title: described.title,
+            body: described.body,
         })
     }
 }

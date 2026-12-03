@@ -38,7 +38,10 @@ pub(crate) fn layout_item<'a>(
             layout_span(layout, (content.as_str().into(), base));
         }
         // The PR's screen gives its summary as rendered, so it is drawn above.
-        ItemData::PrSummary | ItemData::AgentListener { .. } => {}
+        ItemData::PrSummary
+        | ItemData::PrBodyHeader
+        | ItemData::PrBodyLine { .. }
+        | ItemData::AgentListener { .. } => {}
         ItemData::AllUnstaged(count) => {
             layout_span(
                 layout,

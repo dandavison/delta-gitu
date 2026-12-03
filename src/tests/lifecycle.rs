@@ -150,6 +150,8 @@ impl GitHub for User {
             checks: None,
             mergeable: None,
             review_decision: None,
+            title: None,
+            body: None,
             commits: run(&remote, &["git", "rev-list", "--count", "main..feature"])
                 .trim()
                 .parse()

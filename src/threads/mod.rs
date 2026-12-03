@@ -38,6 +38,13 @@ pub(crate) trait ThreadsBackend {
             "Walkthrough comments are only supported on local PRs".to_owned(),
         ))
     }
+    /// Add `body` as a new local-only comment on the PR description (`line: None`) or a specific
+    /// 1-based line of it (`line: Some(n)`), returning what to tell the user.
+    fn comment_pr_body(&self, _line: Option<u32>, _body: &str) -> Res<String> {
+        Err(crate::error::Error::LocalPr(
+            "PR description comments are only supported on local PRs".to_owned(),
+        ))
+    }
     /// Change what the comment `comment_id`, in the thread `thread_id`, says to `body`,
     /// returning what to tell the user.
     fn edit_comment(
@@ -78,8 +85,8 @@ pub(crate) enum Side {
     New,
 }
 
-/// What a thread is on: a line, a whole file, the whole review/workspace, or a walkthrough
-/// chapter/step.
+/// What a thread is on: a line, a whole file, the whole review/workspace, a walkthrough
+/// chapter/step, or the PR description.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Subject {
@@ -88,6 +95,7 @@ pub(crate) enum Subject {
     File,
     Review,
     Walkthrough,
+    PrBody,
 }
 
 /// Canonical `Thread::path` key for a walkthrough chapter overview (`step: None`) or step.
@@ -229,6 +237,9 @@ pub(crate) enum EditorTarget {
         chapter_id: String,
         step: Option<usize>,
         label: String,
+    },
+    PrBody {
+        line: Option<u32>,
     },
     Edit {
         thread_id: String,
