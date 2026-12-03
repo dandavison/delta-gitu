@@ -444,6 +444,7 @@ fn show_threads(app: &mut App, term: &mut Term) -> Res<()> {
                 &options,
                 Style::from(&config.style.pr_summary),
                 &view_pattern.borrow(),
+                &config.general.markdown_renderer.command,
             ))
         }),
     )?;
@@ -563,6 +564,7 @@ fn show_pr_at(
                 &options,
                 summary_style,
                 error_style,
+                &config.general.markdown_renderer.command,
             )
         }),
     )?;
@@ -670,6 +672,7 @@ pub(crate) fn workspace_decorator(
             &options,
             summary_style,
             error_style,
+            &config.general.markdown_renderer.command,
         )
     })
 }

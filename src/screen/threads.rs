@@ -23,6 +23,87 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 /// While the renderer is still drawing, a thread on a line not yet drawn shows under its file's
 /// header until the line is. Comments are wrapped to the width of the panel
 /// of the side their line is on (see [`Layout`]).
+struct MarkdownContext<'a> {
+    command: &'a [String],
+    cache: &'a std::cell::RefCell<crate::threads::MarkdownCache>,
+    errors: Vec<String>,
+}
+
+impl MarkdownContext<'_> {
+    fn render(
+        &mut self,
+        text: &str,
+        width: usize,
+        file_name: &str,
+    ) -> Option<Vec<crate::diff_renderer::ParsedLine>> {
+        if self.command.is_empty() || text.trim().is_empty() {
+            return None;
+        }
+        let key = (hash((self.command, text)), width);
+        let mut cache = self.cache.borrow_mut();
+        let entry = cache.entry(key).or_insert_with(|| {
+            let input = if text.ends_with('\n') {
+                std::borrow::Cow::Borrowed(text)
+            } else {
+                std::borrow::Cow::Owned(format!("{text}\n"))
+            };
+            match crate::diff_renderer::run_markdown_at_width(
+                self.command,
+                &input,
+                width,
+                file_name,
+            ) {
+                Ok(Some(rendered)) => Ok(crate::diff_renderer::parse_ansi_lines(&rendered).lines),
+                Ok(None) => Ok(vec![]),
+                Err(err) => Err(err),
+            }
+        });
+        match entry {
+            Ok(lines) if !lines.is_empty() => Some(lines.clone()),
+            Ok(_) => None,
+            Err(err) => {
+                if !self.errors.contains(err) {
+                    self.errors.push(err.clone());
+                }
+                None
+            }
+        }
+    }
+}
+
+fn trim_blank_parsed_lines(
+    lines: &[crate::diff_renderer::ParsedLine],
+) -> &[crate::diff_renderer::ParsedLine] {
+    let start = lines
+        .iter()
+        .position(|line| !line.text.trim().is_empty())
+        .unwrap_or(lines.len());
+    let end = lines
+        .iter()
+        .rposition(|line| !line.text.trim().is_empty())
+        .map_or(start, |i| i + 1);
+    &lines[start..end]
+}
+
+fn rendered_markdown_row(line: &crate::diff_renderer::ParsedLine, base: Style) -> Row {
+    line.runs
+        .iter()
+        .map(|(range, style)| {
+            let text = line.text[range.clone()].replace('\t', "    ");
+            let text = if let Some(link) = line
+                .hyperlinks
+                .iter()
+                .find(|link| link.range.contains(&range.start))
+            {
+                crate::ui::osc8_hyperlink(&text, &link.uri)
+            } else {
+                text
+            };
+            (text, base.patch(*style))
+        })
+        .collect()
+}
+
 pub(crate) fn with_threads(
     items: Vec<Item>,
     pr: &OpenThreads,
@@ -30,7 +111,13 @@ pub(crate) fn with_threads(
     options: &CommentOptions,
     summary_style: Style,
     error_style: Style,
+    markdown_command: &[String],
 ) -> Vec<Item> {
+    let mut md = MarkdownContext {
+        command: markdown_command,
+        cache: &pr.markdown_cache,
+        errors: vec![],
+    };
     let threads = pr.threads.borrow();
     let now = pr
         .now
@@ -302,7 +389,10 @@ pub(crate) fn with_threads(
                 width: frame.text_width,
             };
             let pad_row = |mut row: Row| -> Row {
-                let used: usize = row.iter().map(|(span, _)| span.width()).sum();
+                let used: usize = row
+                    .iter()
+                    .map(|(span, _)| crate::ui::display_text(span).width())
+                    .sum();
                 if used < frame.text_width {
                     row.push((" ".repeat(frame.text_width - used), options.text));
                 }
@@ -364,6 +454,7 @@ pub(crate) fn with_threads(
                     &decoration(thread),
                     pulses.contains_key(&thread.id),
                     in_thread,
+                    &mut md,
                 )));
             }
             if let Some(editor) = editor
@@ -373,20 +464,50 @@ pub(crate) fn with_threads(
                 out.extend(nest(editor_rows(editor, 1, inner_panel, options)));
             }
             if let Some(body) = pr_body {
-                let body_lines: Vec<&str> = body.lines().collect();
-                if !body_lines.is_empty() {
+                let rendered_rows: Vec<(u32, Row)> = if let Some(parsed) =
+                    md.render(body, frame.text_width, "pr-description.md")
+                {
+                    let trimmed = trim_blank_parsed_lines(&parsed);
+                    let mut current_line = 1u32;
+                    trimmed
+                        .iter()
+                        .map(|parsed_line| {
+                            if let Some(rec) = parsed_line.records.iter().find(|r| r.new_line > 0) {
+                                current_line = rec.new_line;
+                            }
+                            (
+                                current_line,
+                                rendered_markdown_row(parsed_line, options.text),
+                            )
+                        })
+                        .collect()
+                } else {
+                    body.lines()
+                        .enumerate()
+                        .flat_map(|(idx, raw_line)| {
+                            let line_no = (idx + 1) as u32;
+                            wrap_plain(raw_line, frame.text_width)
+                                .into_iter()
+                                .map(move |text| (line_no, vec![(text, options.text)]))
+                        })
+                        .collect()
+                };
+                if !rendered_rows.is_empty() {
                     out.push(blank_item(hash("pr_body_sep"), 1, pad_row(vec![])));
-                    for (idx, raw_line) in body_lines.iter().enumerate() {
-                        let line_no = (idx + 1) as u32;
-                        let wrapped = wrap_plain(raw_line, frame.text_width);
-                        for (wrap_i, text) in wrapped.into_iter().enumerate() {
-                            out.push(Item {
-                                id: hash(("pr_body_line", line_no, wrap_i)),
-                                depth: 1,
-                                data: ItemData::PrBodyLine { line: line_no },
-                                rendered: Some(Rc::new(pad_row(vec![(text, options.text)]))),
-                                ..Default::default()
-                            });
+                    for (row_i, (line_no, row)) in rendered_rows.iter().enumerate() {
+                        let line_no = *line_no;
+                        out.push(Item {
+                            id: hash(("pr_body_line", line_no, row_i)),
+                            depth: 1,
+                            data: ItemData::PrBodyLine { line: line_no },
+                            rendered: Some(Rc::new(pad_row(row.clone()))),
+                            ..Default::default()
+                        });
+                        let is_last_of_line = rendered_rows
+                            .get(row_i + 1)
+                            .is_none_or(|(next_line, _)| *next_line != line_no);
+                        if !is_last_of_line {
+                            continue;
                         }
                         if let Some(line_threads) = pr_body_line_threads.remove(&line_no) {
                             for thread in line_threads {
@@ -408,6 +529,7 @@ pub(crate) fn with_threads(
                                     &decoration(thread),
                                     pulses.contains_key(&thread.id),
                                     in_thread,
+                                    &mut md,
                                 )));
                             }
                         }
@@ -439,6 +561,7 @@ pub(crate) fn with_threads(
                             &decoration(thread),
                             pulses.contains_key(&thread.id),
                             in_thread,
+                            &mut md,
                         )));
                     }
                 }
@@ -466,6 +589,7 @@ pub(crate) fn with_threads(
                 &decoration(thread),
                 pulses.contains_key(&thread.id),
                 in_thread,
+                &mut md,
             ));
         }
         if let Some(editor) = editor
@@ -544,6 +668,7 @@ pub(crate) fn with_threads(
                 &decoration(thread),
                 pulses.contains_key(&thread.id),
                 in_thread,
+                &mut md,
             ));
         }
         if let (Some((_, side)), Some(editor)) =
@@ -556,6 +681,29 @@ pub(crate) fn with_threads(
                 options,
             ));
         }
+    }
+    if !md.errors.is_empty() {
+        let mut err_items: Vec<Item> = md
+            .errors
+            .into_iter()
+            .map(|error| Item {
+                unselectable: true,
+                rendered: Some(Rc::new(vec![(error, error_style)])),
+                ..Default::default()
+            })
+            .collect();
+        if notices_start == out.len()
+            || !out.get(notices_start).is_some_and(|item| {
+                item.unselectable && item.rendered.as_deref().is_some_and(|r| !r.is_empty())
+            })
+        {
+            err_items.push(Item {
+                unselectable: true,
+                rendered: Some(Rc::new(vec![])),
+                ..Default::default()
+            });
+        }
+        out.splice(notices_start..notices_start, err_items);
     }
     out
 }
@@ -1016,6 +1164,7 @@ fn thread_rows(
     decoration: &DecorationStyle,
     pulsing: bool,
     mut editor: Option<&mut CommentEditor>,
+    md: &mut MarkdownContext<'_>,
 ) -> Vec<Item> {
     if thread.comments.is_empty() {
         return vec![];
@@ -1103,7 +1252,7 @@ fn thread_rows(
             items.push(comment_item(BLANK_ROW, row_depth(headed), blank()));
         }
         first = false;
-        for (row_i, row) in comment_rows(comment, notes.as_deref(), frame.text_width, options)
+        for (row_i, row) in comment_rows(comment, notes.as_deref(), frame.text_width, options, md)
             .into_iter()
             .enumerate()
         {
@@ -1170,7 +1319,13 @@ pub(crate) fn thread_view(
     options: &CommentOptions,
     heading: Style,
     pattern: &str,
+    markdown_command: &[String],
 ) -> Vec<Item> {
+    let mut md = MarkdownContext {
+        command: markdown_command,
+        cache: &pr.markdown_cache,
+        errors: vec![],
+    };
     let pattern: Vec<String> = pattern.split_whitespace().map(str::to_lowercase).collect();
     let panel = Panel { column: 0, width };
     let mut items = vec![];
@@ -1210,6 +1365,7 @@ pub(crate) fn thread_view(
             &options.decoration,
             pulses.contains_key(&thread.id),
             None,
+            &mut md,
         ));
     }
     if items.is_empty() {
@@ -1686,6 +1842,7 @@ fn comment_rows(
     notes: Option<&str>,
     width: usize,
     options: &CommentOptions,
+    md: &mut MarkdownContext<'_>,
 ) -> Vec<Row> {
     // Where the comment is, from where only this repository has it to where everyone sees it.
     let state = if comment.local_only {
@@ -1733,10 +1890,16 @@ fn comment_rows(
         header.push((notes.to_owned(), text.patch(options.decoration.style)));
     }
     let mut rows = vec![padded(header)];
-    let link = text.patch(options.link);
-    for line in comment.body.lines() {
-        for row in wrap(&shown(line), width, width) {
-            rows.push(padded(spans(&row, text, link)));
+    if let Some(parsed) = md.render(&comment.body, width, "comment.md") {
+        for line in trim_blank_parsed_lines(&parsed) {
+            rows.push(padded(rendered_markdown_row(line, text)));
+        }
+    } else {
+        let link = text.patch(options.link);
+        for line in comment.body.lines() {
+            for row in wrap(&shown(line), width, width) {
+                rows.push(padded(spans(&row, text, link)));
+            }
         }
     }
     if !comment.reactions.is_empty() {

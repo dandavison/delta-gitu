@@ -456,13 +456,26 @@ pub(crate) fn run_markdown(
     params: &crate::items::RenderParams,
     file_path: &str,
 ) -> Result<Option<String>, String> {
-    let Some(program) = command.first() else {
+    run_markdown_at_width(command, input, params.width(), file_path)
+}
+
+/// Run `command` on raw markdown `input` for `file_path` at `width` columns, speaking OSC 1717.
+pub(crate) fn run_markdown_at_width(
+    command: &[String],
+    input: &str,
+    width: usize,
+    file_path: &str,
+) -> Result<Option<String>, String> {
+    let Some((program, args)) = command.split_first() else {
         return Ok(None);
     };
-    let Some(command) = markdown_renderer_command(command, params, file_path) else {
-        return Ok(None);
-    };
-    run_command(program, command, Some(input))
+    let width = width.to_string();
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .args(["--columns", &width, "--file-name", file_path])
+        .env("OSC1717", OSC1717_ADVERTISED)
+        .env("COLUMNS", width);
+    run_command(program, cmd, Some(input))
 }
 
 /// `command` as a markdown renderer process for `file_path` at `params`'s width, speaking OSC 1717.

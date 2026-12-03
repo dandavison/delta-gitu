@@ -9,8 +9,8 @@ use crate::{
     app::App,
     error::Error,
     pr::{
-        Comment, Place, Side, Subject, Thread, ViewedState,
         github::{GitHub, GitHubPr},
+        Comment, Place, Side, Subject, Thread, ViewedState,
     },
 };
 use std::{collections::HashMap, process::Command, sync::Arc};
@@ -1969,8 +1969,8 @@ fn comment_counts_are_aligned_against_the_diffstats_bar() {
 #[test]
 fn delta_is_not_asked_which_features_are_enabled_on_every_rebuild() {
     use std::sync::{
-        Arc,
         atomic::{AtomicUsize, Ordering},
+        Arc,
     };
     let mut ctx = setup_clone!();
     let asked = Arc::new(AtomicUsize::new(0));
@@ -3810,10 +3810,7 @@ fn pr_body_and_comments_render_through_markdown_renderer_when_configured() {
     assert!(!screen.contains("# Note"), "{screen}");
 
     // Comment on "Fixes the bug." (source line 3 in raw PR body) and verify source-line anchor.
-    ctx.update(
-        &mut app,
-        keys("/Fixes the bug.<enter>iConfirmed?<ctrl+s>"),
-    );
+    ctx.update(&mut app, keys("/Fixes the bug.<enter>iConfirmed?<ctrl+s>"));
     let shown = run_threads_cli(&ctx.dir, &["show"], "", Arc::clone(&github)).unwrap();
     assert!(shown.contains("PR description:3"), "{shown}");
     assert!(shown.contains("> Fixes the bug."), "{shown}");
@@ -3839,12 +3836,21 @@ fn markdown_rendering_of_pr_body_and_comments_is_cached_across_redecorates() {
     let mut app = init_app(&mut ctx, &github);
 
     ctx.update(&mut app, keys("RR"));
-    let calls_after_open = fs::read_to_string(&log_file).unwrap_or_default().lines().count();
-    assert_eq!(calls_after_open, 2, "expected 1 call for PR body + 1 for comment");
+    let calls_after_open = fs::read_to_string(&log_file)
+        .unwrap_or_default()
+        .lines()
+        .count();
+    assert_eq!(
+        calls_after_open, 2,
+        "expected 1 call for PR body + 1 for comment"
+    );
 
     // Moving, folding, and unfolding must not invoke the markdown renderer again.
     ctx.update(&mut app, keys("jjk/Fix caching bug<enter><tab><tab>"));
-    let calls_after_nav = fs::read_to_string(&log_file).unwrap_or_default().lines().count();
+    let calls_after_nav = fs::read_to_string(&log_file)
+        .unwrap_or_default()
+        .lines()
+        .count();
     assert_eq!(calls_after_nav, calls_after_open);
 }
 

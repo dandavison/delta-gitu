@@ -8,7 +8,11 @@ use crate::pr::{PrBackend, PrState, PrView, local, remote};
 use crate::screen::threads::CommentOptions;
 use crate::text_area::TextArea;
 use crate::{Res, git::diff::Diff, gitu_diff::Status};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+/// Cached rendered markdown lines keyed by `(hash(command, text), width)`.
+pub(crate) type MarkdownCache =
+    HashMap<(u64, usize), Result<Vec<crate::diff_renderer::ParsedLine>, String>>;
 
 /// Where line-anchored comment threads are read from and written to, whether on workspace files or
 /// on a PR.
@@ -276,6 +280,8 @@ pub(crate) struct OpenThreads {
     /// Whether a thread was pulsing when last drawn, so that it is drawn again on each tick until
     /// none is.
     pub pulsing: std::cell::Cell<bool>,
+    /// Cached markdown-rendered lines for the PR body and comment bodies.
+    pub markdown_cache: RefCell<MarkdownCache>,
     /// Present only when this screen is a PR.
     pub pr: Option<PrState>,
 }
@@ -293,6 +299,7 @@ impl OpenThreads {
             editor: RefCell::new(None),
             now: std::cell::Cell::new(None),
             pulsing: std::cell::Cell::new(false),
+            markdown_cache: RefCell::new(HashMap::new()),
             pr: None,
         })
     }
@@ -320,6 +327,7 @@ impl OpenThreads {
             editor: RefCell::new(None),
             now: std::cell::Cell::new(None),
             pulsing: std::cell::Cell::new(false),
+            markdown_cache: RefCell::new(HashMap::new()),
             backend: threads_backend,
             pr: Some(pr),
         })
