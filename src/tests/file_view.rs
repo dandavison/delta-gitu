@@ -956,10 +956,10 @@ fn git_diff_refuses_commenting_on_deleted_lines() {
     );
 }
 
-/// `git diff --cached` and `git show HEAD` do not compare against the working tree, so they do not
-/// attach workspace threads.
+/// `git diff --cached` takes workspace comments when the file matches the working tree, refuses
+/// when the file also has unstaged edits, and `git show HEAD` does not attach workspace threads.
 #[test]
-fn git_diff_cached_and_commit_diffs_do_not_attach_workspace_threads() {
+fn git_diff_cached_takes_comments_when_matching_worktree_and_refuses_when_diverged() {
     let mut ctx = setup_clone!();
     setup_notes(&mut ctx);
     fs::write(
@@ -969,11 +969,33 @@ fn git_diff_cached_and_commit_diffs_do_not_attach_workspace_threads() {
     .unwrap();
     run(&ctx.dir, &["git", "add", "notes.md"]);
 
+    // Cleanly staged (matches working tree): commenting works.
     let mut app = ctx.init_app_as_pager_of(&["git", "diff", "--cached"]);
+    ctx.update(&mut app, keys("/staged line<enter>istaged note<ctrl+s>"));
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("staged note"), "{screen}");
+
+    // Add unstaged edits on top: commenting on the staged view is refused.
+    fs::write(
+        ctx.dir.join("notes.md"),
+        "# Notes\nhello world\nstaged line\nextra unstaged\nthe end\n",
+    )
+    .unwrap();
     ctx.update(&mut app, keys("/staged line<enter>i"));
     let screen = super::pr::screen_text(&ctx);
-    assert!(screen.contains("No review here"), "{screen}");
+    assert!(screen.contains("unstaged"), "{screen}");
+    assert!(
+        app.screen()
+            .threads
+            .as_ref()
+            .unwrap()
+            .editor
+            .borrow()
+            .is_none(),
+        "editor should not open when staged file has unstaged edits"
+    );
 
+    // Commit diffs do not attach workspace threads.
     let mut app = ctx.init_app_as_pager_of(&["git", "show", "HEAD"]);
     ctx.update(&mut app, keys("/hello world<enter>i"));
     let screen = super::pr::screen_text(&ctx);
@@ -1009,13 +1031,15 @@ fn editing_git_command_updates_workspace_threads() {
     assert!(super::pr::screen_text(&ctx).contains("workdir note"));
 }
 
-/// On the status screen, unstaged changes take workspace comments and `@` messages, while staged
-/// changes refuse commenting because they are not the working tree.
+/// On the status screen, unstaged changes and cleanly staged changes (with no unstaged edits) take
+/// workspace comments, while a staged file that also has unstaged edits refuses commenting on its
+/// staged diff.
 #[test]
-fn status_screen_unstaged_changes_take_workspace_comments_and_staged_are_refused() {
+fn status_screen_takes_comments_on_unstaged_and_cleanly_staged_changes() {
     let mut ctx = setup_clone!();
     setup_notes(&mut ctx);
     commit(&ctx.dir, "staged.txt", "one\ntwo\n");
+    commit(&ctx.dir, "both.txt", "alpha\nbeta\n");
     fs::write(
         ctx.dir.join("notes.md"),
         "# Notes\nhello world\nunstaged edit\nthe end\n",
@@ -1023,6 +1047,13 @@ fn status_screen_unstaged_changes_take_workspace_comments_and_staged_are_refused
     .unwrap();
     fs::write(ctx.dir.join("staged.txt"), "one\nstaged edit\n").unwrap();
     run(&ctx.dir, &["git", "add", "staged.txt"]);
+    fs::write(ctx.dir.join("both.txt"), "alpha\nstaged both\n").unwrap();
+    run(&ctx.dir, &["git", "add", "both.txt"]);
+    fs::write(
+        ctx.dir.join("both.txt"),
+        "alpha\nstaged both\nunstaged both\n",
+    )
+    .unwrap();
 
     let mut app = init_app(&mut ctx);
     // Unfold unstaged notes.md, comment on the added line, and message an agent.
@@ -1039,13 +1070,25 @@ fn status_screen_unstaged_changes_take_workspace_comments_and_staged_are_refused
     let listened = review_cli(&ctx.dir, &["listen"]);
     assert!(listened.contains("looks good"), "{listened}");
 
-    // Unfold staged.txt under Staged changes and try to comment: refused.
+    // Unfold cleanly staged staged.txt under Staged changes and comment: succeeds.
     ctx.update(
         &mut app,
-        keys("/staged.txt<enter><tab>/staged edit<enter>i"),
+        keys("/staged.txt<enter><tab>/staged edit<enter>istaged comment<ctrl+s>"),
     );
     let screen = super::pr::screen_text(&ctx);
-    assert!(screen.contains("staged"), "{screen}");
+    assert!(screen.contains("staged comment"), "{screen}");
+    let shown = review_cli(&ctx.dir, &["show", "--workspace"]);
+    assert!(shown.contains("## staged.txt:2"), "{shown}");
+    assert!(shown.contains("staged comment"), "{shown}");
+
+    // Unfold both.txt under Staged changes (which also has unstaged edits) and try to comment:
+    // refused because the staged copy diverges from the working tree.
+    ctx.update(
+        &mut app,
+        keys("/Staged changes<enter>/both.txt<enter><tab>/staged both<enter>i"),
+    );
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("unstaged"), "{screen}");
     assert!(
         app.screen()
             .threads
@@ -1054,6 +1097,26 @@ fn status_screen_unstaged_changes_take_workspace_comments_and_staged_are_refused
             .editor
             .borrow()
             .is_none(),
-        "editor should not open on a staged line"
+        "editor should not open on a staged file with unstaged edits"
     );
+}
+
+/// `.` on an untracked file row on the status screen opens that file directly (not the picker),
+/// where `i` can comment on its lines.
+#[test]
+fn dot_on_untracked_file_opens_it_directly() {
+    let mut ctx = setup_clone!();
+    setup_notes(&mut ctx);
+    fs::write(ctx.dir.join("brand_new.txt"), "first line\nsecond line\n").unwrap();
+
+    let mut app = init_app(&mut ctx);
+    ctx.update(&mut app, keys("/brand_new.txt<enter>."));
+
+    let screen = super::pr::screen_text(&ctx);
+    assert!(!screen.contains("Open file"), "{screen}");
+    assert!(screen.contains("first line"), "{screen}");
+
+    ctx.update(&mut app, keys("/second line<enter>inew file note<ctrl+s>"));
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("new file note"), "{screen}");
 }
