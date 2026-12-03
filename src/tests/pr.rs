@@ -84,6 +84,10 @@ pub(super) struct FakeGitHub {
     pub(super) mergeable: Shared<Option<crate::pr::github::MergeableState>>,
     /// Review approval status of the PR.
     pub(super) review_decision: Shared<Option<crate::pr::github::ReviewDecision>>,
+    /// The PR's title on GitHub.
+    pub(super) title: Shared<Option<String>>,
+    /// The PR's body (description) on GitHub.
+    pub(super) body: Shared<Option<String>>,
     /// The heads GitHub gives for the PR, one each time it is asked, before the one it has, as
     /// GitHub takes in a push a little after the push returns.
     pub(super) stale_heads: Shared<Vec<String>>,
@@ -455,6 +459,8 @@ impl FakeGitHub {
             checks: Shared::new(None),
             mergeable: Shared::new(None),
             review_decision: Shared::new(None),
+            title: Shared::new(None),
+            body: Shared::new(None),
             stale_heads: Shared::new(vec![]),
             branches: Shared::new(HashMap::new()),
             held: Shared::new(false),
@@ -3559,4 +3565,154 @@ fn a_force_push_waits_for_github_to_have_the_commit_pushed() {
 
     let screen = screen_text(&ctx);
     assert!(!screen.contains("GitHub's PR #7"), "{screen}");
+}
+
+/// Helper to run `delta tui threads <args>` against `github` in `dir`.
+fn run_threads_cli(
+    dir: &std::path::Path,
+    args: &[&str],
+    input: &str,
+    github: Arc<FakeGitHub>,
+) -> Result<String, Error> {
+    use clap::Parser;
+    let parsed = crate::cli::Args::try_parse_from(["gitu", "threads"].iter().chain(args))
+        .map_err(|e| Error::LocalPr(e.to_string()))?;
+    let mut out = vec![];
+    match parsed.command {
+        Some(crate::cli::Commands::Threads { command }) => crate::pr::cli::run_threads(
+            &command,
+            git2::Repository::open(dir).ok(),
+            github,
+            &mut input.as_bytes(),
+            &mut out,
+        )?,
+        _ => unreachable!(),
+    }
+    Ok(String::from_utf8(out).unwrap())
+}
+
+/// A GitHub PR's title and body are shown boxed and unfolded by default under the review summary,
+/// and can be folded and unfolded with `<tab>`.
+#[test]
+fn pr_body_is_shown_boxed_and_unfolded_by_default_and_can_be_folded() {
+    let mut ctx = setup_clone!();
+    let github = setup(&ctx);
+    *github.title.borrow_mut() = Some("Fix caching bug".to_owned());
+    *github.body.borrow_mut() = Some("First line of description.\nSecond line with detail.".to_owned());
+    let mut app = init_app(&mut ctx, &github);
+
+    ctx.update(&mut app, keys("RR"));
+    let screen = screen_text(&ctx);
+    assert!(screen.contains("Fix caching bug"), "{screen}");
+    assert!(screen.contains("First line of description."), "{screen}");
+    assert!(screen.contains("Second line with detail."), "{screen}");
+    assert!(screen.contains('┌') && screen.contains('└'), "{screen}");
+
+    // Move to the PR body header and fold it; body lines hide while title stays visible.
+    ctx.update(&mut app, keys("/Fix caching bug<enter><tab>"));
+    let folded = screen_text(&ctx);
+    assert!(folded.contains("Fix caching bug"), "{folded}");
+    assert!(!folded.contains("First line of description."), "{folded}");
+    assert!(!folded.contains("Second line with detail."), "{folded}");
+
+    // Unfold it again.
+    ctx.update(&mut app, keys("<tab>"));
+    let unfolded = screen_text(&ctx);
+    assert!(unfolded.contains("First line of description."), "{unfolded}");
+}
+
+/// Commenting on a line of the PR body creates a local-only thread nested under that line,
+/// refuses `p` (cannot move to draft), and is never posted to GitHub on sync.
+#[test]
+fn commenting_on_pr_body_line_is_local_only_and_sync_does_not_post_it() {
+    let mut ctx = setup_clone!();
+    let github = setup(&ctx);
+    *github.title.borrow_mut() = Some("Fix caching bug".to_owned());
+    *github.body.borrow_mut() = Some("First line of description.\nSecond line with detail.".to_owned());
+    let mut app = init_app(&mut ctx, &github);
+
+    ctx.update(&mut app, keys("RR/Second line<enter>iIs this accurate?<ctrl+s>"));
+    let screen = screen_text(&ctx);
+    assert!(screen.contains("Is this accurate?"), "{screen}");
+    assert!(screen.contains("local-only"), "{screen}");
+
+    // Pressing `p` on the thread cannot move it to draft.
+    ctx.update(&mut app, keys("/Is this accurate?<enter>p"));
+    let after_p = screen_text(&ctx);
+    assert!(after_p.contains("local-only"), "{after_p}");
+
+    // Syncing does not post the PR body thread to GitHub.
+    ctx.update(&mut app, keys("Rs"));
+    assert!(github.posted.borrow().is_empty(), "{:?}", github.posted.borrow());
+}
+
+/// An agent can create a local-only thread on the PR body via `threads comment --pr-body [--line]`,
+/// and `threads show` quotes the anchored line from the PR body.
+#[test]
+fn agent_can_comment_on_pr_body_via_cli_and_receive_quoted_context() {
+    let mut ctx = setup_clone!();
+    let github = setup(&ctx);
+    *github.title.borrow_mut() = Some("Fix caching bug".to_owned());
+    *github.body.borrow_mut() = Some("Line one.\nClaim that is wrong.\nLine three.".to_owned());
+    let mut app = init_app(&mut ctx, &github);
+    ctx.update(&mut app, keys("RR"));
+
+    run_threads_cli(
+        &ctx.dir,
+        &["comment", "--pr-body", "--line", "2", "--agent", "reviewer"],
+        "This contradicts the implementation.",
+        Arc::clone(&github),
+    )
+    .unwrap();
+
+    let shown = run_threads_cli(&ctx.dir, &["show"], "", Arc::clone(&github)).unwrap();
+    assert!(shown.contains("PR description:2"), "{shown}");
+    assert!(shown.contains("> Claim that is wrong."), "{shown}");
+    assert!(shown.contains("This contradicts the implementation."), "{shown}");
+
+    // Refreshing the TUI displays the agent's comment on the PR body.
+    ctx.update(&mut app, keys("gr"));
+    let screen = screen_text(&ctx);
+    assert!(screen.contains("This contradicts the implementation."), "{screen}");
+}
+
+/// Messaging an agent (`@`) about a PR body thread includes the quoted PR body line.
+#[test]
+fn messaging_agent_about_pr_body_thread_includes_pr_body_quote() {
+    let mut ctx = setup_clone!();
+    let github = setup(&ctx);
+    *github.title.borrow_mut() = Some("Fix caching bug".to_owned());
+    *github.body.borrow_mut() = Some("Line one.\nLine two.\nLine three.".to_owned());
+    let mut app = init_app(&mut ctx, &github);
+
+    ctx.update(
+        &mut app,
+        keys("RR/Line two<enter>iCheck this claim<ctrl+s>/Check this claim<enter>@Please verify<enter>"),
+    );
+
+    let msg = run_threads_cli(&ctx.dir, &["listen", "--agent", "claude"], "", Arc::clone(&github))
+        .unwrap();
+    assert!(msg.contains("Please verify"), "{msg}");
+    assert!(msg.contains("PR description:2"), "{msg}");
+    assert!(msg.contains("> Line two."), "{msg}");
+}
+
+/// A line-anchored thread on the PR body re-anchors when the PR body is edited on GitHub.
+#[test]
+fn pr_body_thread_reanchors_when_body_is_edited_on_github() {
+    let mut ctx = setup_clone!();
+    let github = setup(&ctx);
+    *github.title.borrow_mut() = Some("Fix caching bug".to_owned());
+    *github.body.borrow_mut() = Some("First line.\nTarget claim.\nThird line.".to_owned());
+    let mut app = init_app(&mut ctx, &github);
+
+    ctx.update(&mut app, keys("RR/Target claim<enter>iStill true?<ctrl+s>"));
+
+    // Edit the PR body on GitHub by prepending two lines.
+    *github.body.borrow_mut() = Some("Preamble 1.\nPreamble 2.\nFirst line.\nTarget claim.\nThird line.".to_owned());
+    ctx.update(&mut app, keys("gr"));
+
+    let shown = run_threads_cli(&ctx.dir, &["show"], "", Arc::clone(&github)).unwrap();
+    assert!(shown.contains("PR description:4"), "{shown}");
+    assert!(shown.contains("> Target claim."), "{shown}");
 }
