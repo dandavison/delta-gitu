@@ -3742,3 +3742,125 @@ fn pr_body_thread_reanchors_when_body_is_edited_on_github() {
     assert!(shown.contains("PR description:4"), "{shown}");
     assert!(shown.contains("> Target claim."), "{shown}");
 }
+
+/// Fake markdown renderer for PR body and comment tests: converts `# Heading` to `Heading` +
+/// `═════` with OSC 1717 line records, and optionally logs each invocation to `log_file`.
+fn fake_comment_markdown_renderer(log_file: Option<&std::path::Path>) -> Vec<String> {
+    let log_stmt = match log_file {
+        Some(path) => format!("printf 'x\\n' >> '{}'\n", path.display()),
+        None => String::new(),
+    };
+    let script = format!(
+        r##"
+{log_stmt}file=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --version) exit 0 ;;
+        --file-name) file="$2"; shift 2 ;;
+        --columns) shift 2 ;;
+        *) shift ;;
+    esac
+done
+printf '\033]1717;1\033\\\n'
+n=0
+while IFS= read -r line; do
+    n=$((n + 1))
+    case "$line" in
+        "# "*)
+            title="${{line#\# }}"
+            printf '\033]1717;1;c;%d;;%s\033\\%s\n' "$n" "$file" "$title"
+            printf '\033]1717;1;c;%d;;%s\033\\═════\n' "$n" "$file"
+            ;;
+        "")
+            printf '\n'
+            ;;
+        *)
+            printf '\033]1717;1;c;%d;;%s\033\\%s\n' "$n" "$file" "$line"
+            ;;
+    esac
+done
+"##
+    );
+    vec!["sh".into(), "-c".into(), script, "fake-mdcat".into()]
+}
+
+/// When `markdown-renderer-command` is configured, both the PR body and comment bodies render
+/// through it, and commenting on a rendered PR body line anchors to its OSC 1717 source line.
+#[test]
+fn pr_body_and_comments_render_through_markdown_renderer_when_configured() {
+    let mut ctx = setup_clone!();
+    let github = setup(&ctx);
+    *github.title.borrow_mut() = Some("Fix caching bug".to_owned());
+    *github.body.borrow_mut() = Some("# Summary\n\nFixes the bug.".to_owned());
+    *github.threads.borrow_mut() = vec![thread(
+        "t1",
+        Some((Side::New, 2)),
+        false,
+        &[("alice", "# Note\nLooks good.")],
+    )];
+    ctx.config().general.markdown_renderer.command = fake_comment_markdown_renderer(None);
+    let mut app = init_app(&mut ctx, &github);
+
+    ctx.update(&mut app, keys("RR"));
+    let screen = screen_text(&ctx);
+    assert!(screen.contains("Summary"), "{screen}");
+    assert!(screen.contains("═════"), "{screen}");
+    assert!(!screen.contains("# Summary"), "{screen}");
+    assert!(screen.contains("Note"), "{screen}");
+    assert!(!screen.contains("# Note"), "{screen}");
+
+    // Comment on "Fixes the bug." (source line 3 in raw PR body) and verify source-line anchor.
+    ctx.update(
+        &mut app,
+        keys("/Fixes the bug.<enter>iConfirmed?<ctrl+s>"),
+    );
+    let shown = run_threads_cli(&ctx.dir, &["show"], "", Arc::clone(&github)).unwrap();
+    assert!(shown.contains("PR description:3"), "{shown}");
+    assert!(shown.contains("> Fixes the bug."), "{shown}");
+}
+
+/// Rendered markdown for the PR body and comments is cached so moving around or redecorating does
+/// not re-spawn `markdown-renderer-command`.
+#[test]
+fn markdown_rendering_of_pr_body_and_comments_is_cached_across_redecorates() {
+    let mut ctx = setup_clone!();
+    let github = setup(&ctx);
+    *github.title.borrow_mut() = Some("Fix caching bug".to_owned());
+    *github.body.borrow_mut() = Some("# Summary\nBody text.".to_owned());
+    *github.threads.borrow_mut() = vec![thread(
+        "t1",
+        Some((Side::New, 2)),
+        false,
+        &[("alice", "A comment.")],
+    )];
+    let log_file = ctx.dir.join("mdcat-calls.log");
+    ctx.config().general.markdown_renderer.command =
+        fake_comment_markdown_renderer(Some(&log_file));
+    let mut app = init_app(&mut ctx, &github);
+
+    ctx.update(&mut app, keys("RR"));
+    let calls_after_open = fs::read_to_string(&log_file).unwrap_or_default().lines().count();
+    assert_eq!(calls_after_open, 2, "expected 1 call for PR body + 1 for comment");
+
+    // Moving, folding, and unfolding must not invoke the markdown renderer again.
+    ctx.update(&mut app, keys("jjk/Fix caching bug<enter><tab><tab>"));
+    let calls_after_nav = fs::read_to_string(&log_file).unwrap_or_default().lines().count();
+    assert_eq!(calls_after_nav, calls_after_open);
+}
+
+/// A failing `markdown-renderer-command` reports its error at the top of the review and falls back
+/// to plain wrapped text for the PR body.
+#[test]
+fn failing_markdown_renderer_shows_error_and_falls_back_to_plain_text() {
+    let mut ctx = setup_clone!();
+    let github = setup(&ctx);
+    *github.title.borrow_mut() = Some("Fix caching bug".to_owned());
+    *github.body.borrow_mut() = Some("# Summary\nBody text.".to_owned());
+    ctx.config().general.markdown_renderer.command = vec!["no-such-mdcat".to_owned()];
+    let mut app = init_app(&mut ctx, &github);
+
+    ctx.update(&mut app, keys("RR"));
+    let screen = screen_text(&ctx);
+    assert!(screen.contains("no-such-mdcat"), "{screen}");
+    assert!(screen.contains("Body text."), "{screen}");
+}
