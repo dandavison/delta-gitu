@@ -844,3 +844,200 @@ fn threads_comment_without_line_creates_a_file_scoped_thread() {
     assert!(shown.contains("## notes.md (file)"), "{shown}");
     assert!(shown.contains("whole file review"), "{shown}");
 }
+
+/// `git diff` surfaces workspace threads inline on added/context lines and supports commenting,
+/// messaging an agent, and receiving replies without committing.
+#[test]
+fn git_diff_takes_workspace_comments_and_messages_an_agent() {
+    let mut ctx = setup_clone!();
+    setup_notes(&mut ctx);
+    fs::write(
+        ctx.dir.join("notes.md"),
+        "# Notes\nhello world\nadded by agent\nthe end\n",
+    )
+    .unwrap();
+
+    let mut app = ctx.init_app_as_pager_of(&["git", "diff"]);
+    ctx.update(
+        &mut app,
+        keys("/added by agent<enter>irename this<ctrl+s>/rename this<enter>@<enter>"),
+    );
+
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("rename this"), "{screen}");
+    let shown = review_cli(&ctx.dir, &["show", "--workspace"]);
+    assert!(shown.contains("## notes.md:3"), "{shown}");
+    assert!(shown.contains("rename this"), "{shown}");
+
+    let listened = review_cli(&ctx.dir, &["listen"]);
+    assert!(listened.contains("rename this"), "{listened}");
+    assert!(listened.contains("--workspace"), "{listened}");
+
+    let file = files_review(&ctx);
+    let thread_id = file["threads"][0]["id"].as_str().unwrap();
+    super::local_pr::review_cli_with_input(
+        &ctx.dir,
+        &["reply", thread_id, "--workspace", "--agent", "bot"],
+        "Done.\n",
+    )
+    .unwrap();
+
+    ctx.update(&mut app, keys("gr"));
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("Done."), "{screen}");
+}
+
+/// `git diff HEAD` also surfaces workspace threads (shared with the `.` file view).
+#[test]
+fn git_diff_head_takes_workspace_comments() {
+    let mut ctx = setup_clone!();
+    setup_notes(&mut ctx);
+    fs::write(
+        ctx.dir.join("notes.md"),
+        "# Notes\nhello world\nhead diff line\nthe end\n",
+    )
+    .unwrap();
+    run(&ctx.dir, &["git", "add", "notes.md"]);
+
+    let mut app = ctx.init_app_as_pager_of(&["git", "diff", "HEAD"]);
+    ctx.update(&mut app, keys("/head diff line<enter>icheck this<ctrl+s>"));
+
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("check this"), "{screen}");
+
+    // The same thread shows when opening the file whole with `.`.
+    ctx.update(&mut app, keys("."));
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("check this"), "{screen}");
+}
+
+/// Commenting on a deleted (`-`) line in a working-tree diff is refused with an error, because
+/// workspace threads anchor to working-tree files.
+#[test]
+fn git_diff_refuses_commenting_on_deleted_lines() {
+    let mut ctx = setup_clone!();
+    setup_notes(&mut ctx);
+    fs::write(
+        ctx.dir.join("notes.md"),
+        "# Notes\nreplaced line\nthe end\n",
+    )
+    .unwrap();
+
+    let mut app = ctx.init_app_as_pager_of(&["git", "diff"]);
+    ctx.update(&mut app, keys("/hello world<enter>i"));
+
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("deleted line"), "{screen}");
+    assert!(
+        app.screen()
+            .threads
+            .as_ref()
+            .unwrap()
+            .editor
+            .borrow()
+            .is_none(),
+        "editor should not open on a deleted line"
+    );
+}
+
+/// `git diff --cached` and `git show HEAD` do not compare against the working tree, so they do not
+/// attach workspace threads.
+#[test]
+fn git_diff_cached_and_commit_diffs_do_not_attach_workspace_threads() {
+    let mut ctx = setup_clone!();
+    setup_notes(&mut ctx);
+    fs::write(
+        ctx.dir.join("notes.md"),
+        "# Notes\nhello world\nstaged line\nthe end\n",
+    )
+    .unwrap();
+    run(&ctx.dir, &["git", "add", "notes.md"]);
+
+    let mut app = ctx.init_app_as_pager_of(&["git", "diff", "--cached"]);
+    ctx.update(&mut app, keys("/staged line<enter>i"));
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("No review here"), "{screen}");
+
+    let mut app = ctx.init_app_as_pager_of(&["git", "show", "HEAD"]);
+    ctx.update(&mut app, keys("/hello world<enter>i"));
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("No review here"), "{screen}");
+}
+
+/// Editing the pager's git command with `:` attaches or detaches workspace threads as the command
+/// switches between working-tree diffs and non-working-tree views.
+#[test]
+fn editing_git_command_updates_workspace_threads() {
+    let mut ctx = setup_clone!();
+    setup_notes(&mut ctx);
+    fs::write(
+        ctx.dir.join("notes.md"),
+        "# Notes\nhello world\nnew workdir line\nthe end\n",
+    )
+    .unwrap();
+
+    let mut app = ctx.init_app_as_pager_of(&["git", "diff"]);
+    ctx.update(
+        &mut app,
+        keys("/new workdir line<enter>iworkdir note<ctrl+s>"),
+    );
+    assert!(super::pr::screen_text(&ctx).contains("workdir note"));
+
+    // Switch to `git show HEAD`: workspace threads detach.
+    ctx.update(&mut app, keys(":<ctrl+u>git show HEAD<enter>"));
+    assert!(app.screen().threads.is_none());
+
+    // Switch back to `git diff`: workspace threads re-attach and show the comment.
+    ctx.update(&mut app, keys(":<ctrl+u>git diff<enter>"));
+    assert!(app.screen().threads.is_some());
+    assert!(super::pr::screen_text(&ctx).contains("workdir note"));
+}
+
+/// On the status screen, unstaged changes take workspace comments and `@` messages, while staged
+/// changes refuse commenting because they are not the working tree.
+#[test]
+fn status_screen_unstaged_changes_take_workspace_comments_and_staged_are_refused() {
+    let mut ctx = setup_clone!();
+    setup_notes(&mut ctx);
+    commit(&ctx.dir, "staged.txt", "one\ntwo\n");
+    fs::write(
+        ctx.dir.join("notes.md"),
+        "# Notes\nhello world\nunstaged edit\nthe end\n",
+    )
+    .unwrap();
+    fs::write(ctx.dir.join("staged.txt"), "one\nstaged edit\n").unwrap();
+    run(&ctx.dir, &["git", "add", "staged.txt"]);
+
+    let mut app = init_app(&mut ctx);
+    // Unfold unstaged notes.md, comment on the added line, and message an agent.
+    ctx.update(
+        &mut app,
+        keys("/notes.md<enter><tab>/unstaged edit<enter>ilooks good<ctrl+s>/looks good<enter>@<enter>"),
+    );
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("looks good"), "{screen}");
+    let shown = review_cli(&ctx.dir, &["show", "--workspace"]);
+    assert!(shown.contains("## notes.md:3"), "{shown}");
+    assert!(shown.contains("looks good"), "{shown}");
+
+    let listened = review_cli(&ctx.dir, &["listen"]);
+    assert!(listened.contains("looks good"), "{listened}");
+
+    // Unfold staged.txt under Staged changes and try to comment: refused.
+    ctx.update(
+        &mut app,
+        keys("/staged.txt<enter><tab>/staged edit<enter>i"),
+    );
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("staged"), "{screen}");
+    assert!(
+        app.screen()
+            .threads
+            .as_ref()
+            .unwrap()
+            .editor
+            .borrow()
+            .is_none(),
+        "editor should not open on a staged line"
+    );
+}
