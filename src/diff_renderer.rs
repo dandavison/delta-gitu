@@ -424,89 +424,24 @@ pub(crate) fn is_markdown_path(path: &str) -> bool {
         })
 }
 
-/// Check that the configured markdown renderer (external command or host builtin) is available.
-pub(crate) fn check_markdown(
-    renderer: &crate::config::MarkdownRendererConfig,
-) -> Result<(), String> {
-    if let Some((program, args)) = renderer.command.split_first() {
-        return match Command::new(program)
-            .args(args)
-            .arg("--version")
-            .env("OSC1717", OSC1717_ADVERTISED)
-            .output()
-        {
-            Ok(output) if output.status.success() => Ok(()),
-            Ok(output) => Err(format!("{program} --version exited with {}", output.status)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!(
-                "markdown renderer could not be started as {program}: program not found"
-            )),
-            Err(e) => Err(format!(
-                "markdown renderer could not be started as {program}: {e}"
-            )),
-        };
+/// Check that the host supplied an in-process markdown renderer.
+pub(crate) fn check_markdown(renderer: &crate::config::MarkdownRenderer) -> Result<(), String> {
+    if renderer.is_set() {
+        Ok(())
+    } else {
+        Err("No markdown renderer is available".to_owned())
     }
-    if renderer.builtin.is_set() {
-        return Ok(());
-    }
-    Err(
-        "No markdown renderer is set: set markdown-renderer-command in git config's [delta] section"
-            .to_owned(),
-    )
 }
 
-/// Render raw markdown `input` for `file_path` at `width` columns using `renderer.command` if set,
-/// else `renderer.builtin`.
+/// Render raw markdown `input` for `file_path` at `width` columns using the host's in-process
+/// markdown renderer, if one is set.
 pub(crate) fn render_markdown(
-    renderer: &crate::config::MarkdownRendererConfig,
+    renderer: &crate::config::MarkdownRenderer,
     input: &str,
     width: usize,
     file_path: &str,
 ) -> Result<Option<String>, String> {
-    if !renderer.command.is_empty() {
-        return run_markdown_at_width(&renderer.command, input, width, file_path);
-    }
-    match renderer.builtin.render(input, width, file_path) {
-        Some(result) => result.map(Some),
-        None => Ok(None),
-    }
-}
-
-/// Run `command` on raw markdown `input` for `file_path` at `width` columns, speaking OSC 1717.
-pub(crate) fn run_markdown_at_width(
-    command: &[String],
-    input: &str,
-    width: usize,
-    file_path: &str,
-) -> Result<Option<String>, String> {
-    let Some((program, args)) = command.split_first() else {
-        return Ok(None);
-    };
-    let width = width.to_string();
-    let mut cmd = Command::new(program);
-    cmd.args(args)
-        .args(["--columns", &width, "--file-name", file_path])
-        .env("OSC1717", OSC1717_ADVERTISED)
-        .env("COLUMNS", width);
-    run_command(program, cmd, Some(input))
-}
-
-/// `command` as a markdown renderer process for `file_path` at `params`'s width, speaking OSC 1717.
-pub(crate) fn markdown_renderer_command(
-    command: &[String],
-    params: &crate::items::RenderParams,
-    file_path: &str,
-) -> Option<Command> {
-    let (program, args) = command.split_first()?;
-    let width = params.width().to_string();
-
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .args(["--columns", &width, "--file-name", file_path])
-        .env("OSC1717", OSC1717_ADVERTISED)
-        .env("COLUMNS", width);
-
-    Some(command)
+    renderer.render(input, width, file_path).transpose()
 }
 
 /// The width and the features in force, as delta takes them from its

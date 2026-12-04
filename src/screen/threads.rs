@@ -24,7 +24,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 /// header until the line is. Comments are wrapped to the width of the panel
 /// of the side their line is on (see [`Layout`]).
 struct MarkdownContext<'a> {
-    command: &'a [String],
+    renderer: Option<&'a crate::config::MarkdownRenderer>,
     cache: &'a std::cell::RefCell<crate::threads::MarkdownCache>,
     errors: Vec<String>,
 }
@@ -36,10 +36,11 @@ impl MarkdownContext<'_> {
         width: usize,
         file_name: &str,
     ) -> Option<Vec<crate::diff_renderer::ParsedLine>> {
-        if self.command.is_empty() || text.trim().is_empty() {
+        let renderer = self.renderer.filter(|r| r.is_set())?;
+        if text.trim().is_empty() {
             return None;
         }
-        let key = (hash((self.command, text)), width);
+        let key = (hash(text), width);
         let mut cache = self.cache.borrow_mut();
         let entry = cache.entry(key).or_insert_with(|| {
             let input = if text.ends_with('\n') {
@@ -47,12 +48,7 @@ impl MarkdownContext<'_> {
             } else {
                 std::borrow::Cow::Owned(format!("{text}\n"))
             };
-            match crate::diff_renderer::run_markdown_at_width(
-                self.command,
-                &input,
-                width,
-                file_name,
-            ) {
+            match crate::diff_renderer::render_markdown(renderer, &input, width, file_name) {
                 Ok(Some(rendered)) => Ok(crate::diff_renderer::parse_ansi_lines(&rendered).lines),
                 Ok(None) => Ok(vec![]),
                 Err(err) => Err(err),
@@ -111,10 +107,10 @@ pub(crate) fn with_threads(
     options: &CommentOptions,
     summary_style: Style,
     error_style: Style,
-    markdown_command: &[String],
+    markdown_renderer: Option<&crate::config::MarkdownRenderer>,
 ) -> Vec<Item> {
     let mut md = MarkdownContext {
-        command: markdown_command,
+        renderer: markdown_renderer,
         cache: &pr.markdown_cache,
         errors: vec![],
     };
@@ -1326,10 +1322,10 @@ pub(crate) fn thread_view(
     options: &CommentOptions,
     heading: Style,
     pattern: &str,
-    markdown_command: &[String],
+    markdown_renderer: Option<&crate::config::MarkdownRenderer>,
 ) -> Vec<Item> {
     let mut md = MarkdownContext {
-        command: markdown_command,
+        renderer: markdown_renderer,
         cache: &pr.markdown_cache,
         errors: vec![],
     };

@@ -1,46 +1,30 @@
 use super::*;
 
-/// A fake markdown renderer that checks `OSC1717=V1`, `--columns`, and `--file-name`, reads raw
-/// markdown on stdin, and emits OSC 1717 records for a heading + underline, a blank separator, and
-/// body lines.
-fn fake_markdown_renderer() -> Vec<String> {
-    [
-        "sh",
-        "-c",
-        r##"
-file=""
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --version) exit 0 ;;
-        --file-name) file="$2"; shift 2 ;;
-        --columns) shift 2 ;;
-        *) shift ;;
-    esac
-done
-[ "$OSC1717" = "V1" ] || { echo "missing OSC1717=V1" >&2; exit 1; }
-printf '\033]1717;1\033\\\n'
-n=0
-while IFS= read -r line; do
-    n=$((n + 1))
-    case "$line" in
-        "# "*)
-            title="${line#\# }"
-            printf '\033]1717;1;c;%d;;%s\033\\%s\n' "$n" "$file" "$title"
-            printf '\033]1717;1;c;%d;;%s\033\\═════\n' "$n" "$file"
-            ;;
-        "")
-            printf '\n'
-            ;;
-        *)
-            printf '\033]1717;1;c;%d;;%s\033\\%s\n' "$n" "$file" "$line"
-            ;;
-    esac
-done
-"##,
-        "fake-mdcat",
-    ]
-    .map(String::from)
-    .to_vec()
+/// A fake in-process markdown renderer that emits OSC 1717 records for a heading + underline, a
+/// blank separator, and body lines.
+pub(super) fn fake_markdown_renderer() -> crate::config::MarkdownRenderer {
+    crate::config::MarkdownRenderer::new(|input, _width, file| Ok(fake_render(input, file)))
+}
+
+/// A markdown renderer that always fails with `message`.
+pub(super) fn failing_markdown_renderer(message: &'static str) -> crate::config::MarkdownRenderer {
+    crate::config::MarkdownRenderer::new(move |_input, _width, _file| Err(message.to_owned()))
+}
+
+pub(super) fn fake_render(input: &str, file: &str) -> String {
+    let mut out = String::from("\x1b]1717;1\x1b\\\n");
+    for (i, line) in input.lines().enumerate() {
+        let n = i + 1;
+        if let Some(title) = line.strip_prefix("# ") {
+            out.push_str(&format!("\x1b]1717;1;c;{n};;{file}\x1b\\{title}\n"));
+            out.push_str(&format!("\x1b]1717;1;c;{n};;{file}\x1b\\═════\n"));
+        } else if line.is_empty() {
+            out.push('\n');
+        } else {
+            out.push_str(&format!("\x1b]1717;1;c;{n};;{file}\x1b\\{line}\n"));
+        }
+    }
+    out
 }
 
 /// Pressing `#` in `git show` toggles rendering newly added markdown files with
@@ -49,7 +33,7 @@ done
 fn new_markdown_file_in_git_show_renders_when_toggled() {
     let mut ctx = setup_clone!();
     commit(&ctx.dir, "notes.md", "# Notes\n\nhello world\n");
-    ctx.config().general.markdown_renderer.command = fake_markdown_renderer();
+    ctx.config().general.markdown_renderer = fake_markdown_renderer();
     let mut app = ctx.init_app_as_pager_of(&["git", "show", "--format=%s"]);
 
     let before = ctx.redact_buffer();
@@ -80,7 +64,7 @@ fn new_markdown_file_in_git_diff_renders_when_enabled_by_config() {
     let mut ctx = setup_clone!();
     fs::write(ctx.dir.join("doc.md"), "# Doc\n\nbody line\n").unwrap();
     run(&ctx.dir, &["git", "add", "doc.md"]);
-    ctx.config().general.markdown_renderer.command = fake_markdown_renderer();
+    ctx.config().general.markdown_renderer = fake_markdown_renderer();
     ctx.config().general.diff_renderer.enabled_features =
         crate::config::EnabledFeatures::new(|_| vec!["render-markdown".to_owned()]);
     let _app = ctx.init_app_as_pager_of(&["git", "diff", "--cached"]);
@@ -105,7 +89,7 @@ fn modified_markdown_and_non_markdown_files_stay_raw_diff() {
     fs::write(ctx.dir.join("added.rs"), "fn main() {}\n").unwrap();
     run(&ctx.dir, &["git", "add", "."]);
     run(&ctx.dir, &["git", "commit", "-m", "mixed"]);
-    ctx.config().general.markdown_renderer.command = fake_markdown_renderer();
+    ctx.config().general.markdown_renderer = fake_markdown_renderer();
     let mut app = ctx.init_app_as_pager_of(&["git", "show", "--format=%s"]);
 
     ctx.update(&mut app, keys("#"));
@@ -118,18 +102,18 @@ fn modified_markdown_and_non_markdown_files_stay_raw_diff() {
     assert!(screen.contains("fn main() {}"), "{screen}");
 }
 
-/// Without the configured markdown renderer on PATH, pressing `#` reports the error and leaves the
-/// diff as delta drew it.
+/// When the markdown renderer fails, pressing `#` reports the error and leaves the diff as delta
+/// drew it.
 #[test]
-fn markdown_renderer_not_found_reports_error() {
+fn markdown_renderer_failure_reports_error() {
     let mut ctx = setup_clone!();
     commit(&ctx.dir, "notes.md", "# Notes\n\nhello\n");
-    ctx.config().general.markdown_renderer.command = vec!["no-such-mdcat".to_owned()];
+    ctx.config().general.markdown_renderer = failing_markdown_renderer("fake renderer failed");
     let mut app = ctx.init_app_as_pager_of(&["git", "show", "--format=%s"]);
 
     ctx.update(&mut app, keys("#"));
     let screen = ctx.redact_buffer();
-    assert!(screen.contains("no-such-mdcat"), "{screen}");
+    assert!(screen.contains("fake renderer failed"), "{screen}");
     assert!(screen.contains("# Notes"), "{screen}");
 }
 
@@ -139,7 +123,7 @@ fn new_markdown_file_in_git_log_p_renders_when_toggled() {
     let mut ctx = setup_clone!();
     commit(&ctx.dir, "a.txt", "first\n");
     commit(&ctx.dir, "notes.md", "# Log Note\n\ndetails\n");
-    ctx.config().general.markdown_renderer.command = fake_markdown_renderer();
+    ctx.config().general.markdown_renderer = fake_markdown_renderer();
     let mut app = ctx.init_app_as_pager_of(&["git", "log", "-p", "-n", "2"]);
 
     ctx.update(&mut app, keys("#"));
@@ -148,43 +132,4 @@ fn new_markdown_file_in_git_log_p_renders_when_toggled() {
     assert!(screen.contains("═════"), "{screen}");
     assert!(screen.contains("details"), "{screen}");
     assert!(!screen.contains("# Log Note"), "{screen}");
-}
-
-/// An in-process `builtin` markdown renderer renders both newly added markdown files in diffs
-/// (`#`) and whole markdown files in the file view (`.`) without spawning an external command.
-#[test]
-fn builtin_markdown_renderer_renders_diffs_and_file_view() {
-    let mut ctx = setup_clone!();
-    commit(&ctx.dir, "notes.md", "# Builtin Title\n\nbody line\n");
-    ctx.config().general.markdown_renderer.builtin =
-        crate::config::MarkdownRenderer::new(|input, _width, file| {
-            let mut out = String::from("\x1b]1717;1\x1b\\\n");
-            for (i, line) in input.lines().enumerate() {
-                let n = i + 1;
-                if let Some(title) = line.strip_prefix("# ") {
-                    out.push_str(&format!("\x1b]1717;1;c;{n};;{file}\x1b\\{title}\n"));
-                    out.push_str(&format!("\x1b]1717;1;c;{n};;{file}\x1b\\═════\n"));
-                } else if line.is_empty() {
-                    out.push('\n');
-                } else {
-                    out.push_str(&format!("\x1b]1717;1;c;{n};;{file}\x1b\\{line}\n"));
-                }
-            }
-            Ok(out)
-        });
-    let mut app = ctx.init_app_as_pager_of(&["git", "show", "--format=%s"]);
-
-    ctx.update(&mut app, keys("#"));
-    let diff_screen = ctx.redact_buffer();
-    assert!(diff_screen.contains("Builtin Title"), "{diff_screen}");
-    assert!(diff_screen.contains("═════"), "{diff_screen}");
-    assert!(!diff_screen.contains("# Builtin Title"), "{diff_screen}");
-
-    // Open the whole file view (`.`) and verify the builtin renderer is used there too.
-    ctx.update(&mut app, keys("j."));
-    let file_screen = ctx.redact_buffer();
-    assert!(file_screen.contains("Builtin Title"), "{file_screen}");
-    assert!(file_screen.contains("═════"), "{file_screen}");
-    assert!(file_screen.contains("body line"), "{file_screen}");
-    assert!(!file_screen.contains("# Builtin Title"), "{file_screen}");
 }

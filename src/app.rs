@@ -157,7 +157,7 @@ impl State {
         crate::ops::editor::is_enabled(self, crate::ops::editor::DIFFTASTIC, &enabled)
     }
 
-    /// Whether newly added markdown files in diffs are rendered with `markdown_renderer.command`:
+    /// Whether newly added markdown files in diffs are rendered with `markdown_renderer`:
     /// whether the delta feature named `markdown` is enabled, in-session or by the user's own
     /// configuration.
     pub(crate) fn markdown(&self) -> bool {

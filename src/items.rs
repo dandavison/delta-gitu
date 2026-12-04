@@ -45,7 +45,7 @@ pub(crate) struct RenderParams {
     /// When `difftastic` is on and files start folded, whether all files have been unfolded
     /// (so difftastic should stream across the whole diff instead of running lazily on unfold).
     pub difftastic_all: bool,
-    /// Whether to render newly added markdown files in diffs with `markdown_renderer.command`.
+    /// Whether to render newly added markdown files in diffs with `markdown_renderer`.
     pub markdown: bool,
     /// Whether rows may be shown before they are all drawn, the rest following
     /// when they are. Off in tests, which want a screen all there at once.
@@ -194,7 +194,7 @@ fn added_file_content(hunk_content: &str) -> String {
 }
 
 /// When the `markdown` feature is enabled, render each newly added markdown file in `diff` with
-/// `config.general.markdown_renderer.command`, remapping its `Context` OSC 1717 records to
+/// `config.general.markdown_renderer`, remapping its `Context` OSC 1717 records to
 /// `Added` so they resolve against the added file's hunk.
 fn render_added_markdown_files(
     config: &Config,
@@ -208,7 +208,7 @@ fn render_added_markdown_files(
 
     let mut markdown_files = HashMap::new();
     let mut failed = None;
-    if !params.markdown || !config.general.markdown_renderer.is_available() {
+    if !params.markdown || !config.general.markdown_renderer.is_set() {
         return (markdown_files, failed);
     }
     for (file_i, file_diff) in diff.file_diffs.iter().enumerate() {

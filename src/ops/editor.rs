@@ -787,7 +787,7 @@ fn named_items(app: &App, names: &[String]) -> Vec<PickerItem> {
 pub(crate) const DIFFTASTIC: &str = "difftastic";
 
 /// The delta feature that is also gitu's: while it is enabled, gitu renders newly added markdown
-/// files in diffs with `general.markdown_renderer.command`.
+/// files in diffs with `general.markdown_renderer`.
 pub(crate) const MARKDOWN: &str = "render-markdown";
 
 /// The feature that draws `+` and `-` markers, which are not drawn in difftastic's view.

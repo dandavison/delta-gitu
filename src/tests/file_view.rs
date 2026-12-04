@@ -305,48 +305,6 @@ fn a_comment_and_reply_in_the_file_view_say_local_only_not_draft_review() {
     assert!(!screen.contains("draft review"), "{screen}");
 }
 
-/// A fake markdown renderer that checks `OSC1717=V1`, `--columns`, and `--file-name`, reads raw
-/// markdown on stdin, and emits OSC 1717 records for a heading + underline, a blank separator, and
-/// body lines.
-fn fake_markdown_renderer() -> Vec<String> {
-    [
-        "sh",
-        "-c",
-        r##"
-file=""
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --file-name) file="$2"; shift 2 ;;
-        --columns) shift 2 ;;
-        *) shift ;;
-    esac
-done
-[ "$OSC1717" = "V1" ] || { echo "missing OSC1717=V1" >&2; exit 1; }
-printf '\033]1717;1\033\\\n'
-n=0
-while IFS= read -r line; do
-    n=$((n + 1))
-    case "$line" in
-        "# "*)
-            title="${line#\# }"
-            printf '\033]1717;1;c;%d;;%s\033\\%s\n' "$n" "$file" "$title"
-            printf '\033]1717;1;c;%d;;%s\033\\═════\n' "$n" "$file"
-            ;;
-        "")
-            printf '\n'
-            ;;
-        *)
-            printf '\033]1717;1;c;%d;;%s\033\\%s\n' "$n" "$file" "$line"
-            ;;
-    esac
-done
-"##,
-        "fake-mdcat",
-    ]
-    .map(String::from)
-    .to_vec()
-}
-
 /// Opening a markdown file in the file view renders it with `markdown_renderer` (keeping blank
 /// separator lines), and commenting on rendered lines anchors to their source lines and places
 /// threads after continuation rows such as heading underlines.
@@ -355,7 +313,7 @@ fn markdown_file_uses_markdown_renderer_and_takes_comments_on_source_lines() {
     let mut ctx = setup_clone!();
     setup(&mut ctx);
     commit(&ctx.dir, "notes.md", "# Notes\n\nhello world\nthe end\n");
-    ctx.config().general.markdown_renderer.command = fake_markdown_renderer();
+    ctx.config().general.markdown_renderer = super::markdown::fake_markdown_renderer();
     let mut app = init_app(&mut ctx);
 
     ctx.update(&mut app, keys(".notes<enter>"));
@@ -428,10 +386,8 @@ fn markdown_file_is_drawn_by_delta_by_default() {
 fn non_markdown_file_ignores_markdown_renderer() {
     let mut ctx = setup_clone!();
     setup(&mut ctx);
-    ctx.config().general.markdown_renderer.command =
-        ["sh", "-c", "echo SHOULD_NOT_RUN >&2; exit 1"]
-            .map(String::from)
-            .to_vec();
+    ctx.config().general.markdown_renderer =
+        super::markdown::failing_markdown_renderer("SHOULD_NOT_RUN");
     let mut app = init_app(&mut ctx);
 
     ctx.update(&mut app, keys(".lines<enter>"));

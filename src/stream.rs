@@ -15,13 +15,6 @@ use std::time::{Duration, Instant};
 pub(crate) enum Input {
     Command(Command),
     Text(String),
-    /// Keeps `text` as the stream's structured patch while piping `renderer_input` to the
-    /// renderer's stdin (used when a file-level renderer takes raw file contents instead of a
-    /// synthetic unified diff).
-    Split {
-        text: String,
-        renderer_input: String,
-    },
     #[cfg(test)]
     Reader(Box<dyn Read + Send>),
 }
@@ -191,26 +184,10 @@ impl Stream {
             changed: Condvar::new(),
         });
 
-        let mut split_renderer_input: Option<Vec<u8>> = None;
-        let (source, stderr): (Option<Box<dyn Read + Send>>, Option<ChildStderr>) = match input {
-            Input::Text(text) => (Some(Box::new(io::Cursor::new(text.into_bytes()))), None),
-            Input::Split {
-                text,
-                renderer_input,
-            } => {
-                let bytes = text.into_bytes();
-                let len = bytes.len();
-                let rows = bytes.iter().filter(|&&b| b == b'\n').count();
-                shared.update(|state| {
-                    state.input = bytes;
-                    state.input_rows = rows;
-                    state.fed = len;
-                });
-                split_renderer_input = Some(renderer_input.into_bytes());
-                (None, None)
-            }
+        let (source, stderr): (Box<dyn Read + Send>, Option<ChildStderr>) = match input {
+            Input::Text(text) => (Box::new(io::Cursor::new(text.into_bytes())), None),
             #[cfg(test)]
-            Input::Reader(reader) => (Some(reader), None),
+            Input::Reader(reader) => (reader, None),
             Input::Command(mut command) => {
                 let mut child = command
                     .stdin(Stdio::null())
@@ -220,7 +197,7 @@ impl Stream {
                 let stdout = child.stdout.take().expect("stdout was piped");
                 let stderr = child.stderr.take();
                 shared.update(|state| state.command = Some(child));
-                (Some(Box::new(stdout)), stderr)
+                (Box::new(stdout), stderr)
             }
         };
 
@@ -268,13 +245,7 @@ impl Stream {
                     let _ = command.kill();
                 }
             });
-            if let Some(renderer_input) = split_renderer_input {
-                if let Some(mut sink) = sink {
-                    let _ = sink.write_all(&renderer_input);
-                }
-            } else if let Some(source) = source {
-                read(&reader, source, sink, stderr, limit, difftastic);
-            }
+            read(&reader, source, sink, stderr, limit, difftastic);
         });
 
         Ok(Self { shared })

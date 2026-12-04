@@ -104,8 +104,8 @@ pub struct GeneralConfig {
     #[serde(default)]
     pub difftastic: DifftasticConfig,
     /// How gitu renders markdown files in the file view (`.`).
-    #[serde(default)]
-    pub markdown_renderer: MarkdownRendererConfig,
+    #[serde(skip)]
+    pub markdown_renderer: MarkdownRenderer,
     /// Arguments given to the `git log` gitu runs for the log view.
     #[serde(default)]
     pub log_args: Vec<String>,
@@ -259,25 +259,6 @@ impl std::fmt::Debug for MarkdownRenderer {
         f.debug_tuple("MarkdownRenderer")
             .field(&self.0.is_some())
             .finish()
-    }
-}
-
-#[derive(Default, Debug, Deserialize)]
-pub struct MarkdownRendererConfig {
-    /// Markdown renderer command as `[executable, ...args]` for `.md` files in the file view (`.`).
-    /// gitu adds `--columns <width>` and `--file-name <path>`, sets `OSC1717=V1`, and pipes the
-    /// raw markdown on stdin. When set, overrides [`Self::builtin`].
-    #[serde(default)]
-    pub command: Vec<String>,
-    /// In-process markdown renderer supplied by the host, used when [`Self::command`] is empty.
-    #[serde(skip)]
-    pub builtin: MarkdownRenderer,
-}
-
-impl MarkdownRendererConfig {
-    /// Whether any markdown renderer (external command or host builtin) is configured.
-    pub fn is_available(&self) -> bool {
-        !self.command.is_empty() || self.builtin.is_set()
     }
 }
 
@@ -743,7 +724,7 @@ impl Config {
         resolved.git_config = renderer.git_config.clone();
         resolved.options = renderer.options.clone();
         resolved.side_by_side = renderer.side_by_side.clone();
-        config.general.markdown_renderer.builtin = self.general.markdown_renderer.builtin.clone();
+        config.general.markdown_renderer = self.general.markdown_renderer.clone();
         Ok(config)
     }
 }

@@ -260,7 +260,7 @@ pub(crate) struct Screen {
     /// Whether to show changes as difftastic sees them, pushed down from the app as the
     /// context is.
     pub(crate) difftastic: bool,
-    /// Whether to render newly added markdown files in diffs with `markdown_renderer.command`,
+    /// Whether to render newly added markdown files in diffs with `markdown_renderer`,
     /// pushed down from the app as the `markdown` feature is toggled.
     pub(crate) markdown: bool,
     /// Whether all files were unfolded at once while `difftastic` is on, so difftastic
