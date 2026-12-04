@@ -613,7 +613,9 @@ pub(crate) fn with_threads(
         });
     }
     if let Some(pr_state) = pr.pr() {
-        if let Some(out_of_step) = &*pr_state.out_of_step.borrow() {
+        if !pr_state.asking.get()
+            && let Some(out_of_step) = &*pr_state.out_of_step.borrow()
+        {
             out.push(warning_row(out_of_step));
         }
         for error in not_in_diff(&threads, &pr_state.viewed.borrow(), &files) {

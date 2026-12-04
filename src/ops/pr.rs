@@ -875,7 +875,7 @@ impl AskingGitHub {
 
 /// Start asking GitHub for the PR `pr`, if it is a local PR, waiting for GitHub to have it at the
 /// commit `pushed`, if given (see [`local::ask`]). Its answer is for [`App::take_github_answer`].
-fn ask_github(
+pub(crate) fn ask_github(
     app: &App,
     pr: Rc<OpenThreads>,
     opening: Option<local::Checked>,

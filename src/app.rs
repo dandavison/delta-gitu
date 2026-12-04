@@ -428,7 +428,11 @@ impl App {
                 &Op::Refresh.doing(),
                 crate::style::Style::from(&self.state.config.style.info_msg),
             );
-            self.reread_review_threads()?;
+            let ask = self.reread_review_threads()?;
+            if let Some(pr) = ask {
+                let asking = crate::ops::pr::ask_github(self, pr, None, None);
+                self.ask_github(asking)?;
+            }
             self.update_screens()?;
             if busy.finish() {
                 self.stage_redraw();
@@ -535,15 +539,31 @@ impl App {
     }
 
     /// Read each PR screen's review threads from the local store again, as an
-    /// agent may have written to it. This reads no more than the store: unlike
-    /// `g r`, it neither fetches from GitHub nor reads Viewed.
-    fn reread_review_threads(&mut self) -> Res<()> {
+    /// agent may have written to it. When a linked PR's commits changed (e.g.
+    /// after an external pull/reset) or an out-of-step branch now matches its
+    /// remote tracking ref, returns that PR so the caller can ask GitHub for
+    /// its updated state.
+    fn reread_review_threads(&mut self) -> Res<Option<Rc<crate::pr::OpenThreads>>> {
+        let mut to_ask = None;
         for screen in &self.state.screens {
             if let Some(threads) = &screen.threads {
                 if threads.backend.as_workspace().is_some() {
                     threads.reread_threads()?;
-                } else if threads.backend.as_local().is_some() {
+                } else if let Some(local) = threads.backend.as_local() {
+                    let old_version = threads.pr().and_then(|pr| pr.version.get());
                     threads.repin()?;
+                    let new_version = threads.pr().and_then(|pr| pr.version.get());
+                    if local.linked_pr().is_some()
+                        && let Some(pr) = threads.pr()
+                        && !pr.asking.get()
+                    {
+                        let version_changed = new_version != old_version;
+                        let pushed_out_of_step =
+                            pr.out_of_step.borrow().is_some() && local.pushed()?.is_some();
+                        if version_changed || pushed_out_of_step {
+                            to_ask = Some(Rc::clone(threads));
+                        }
+                    }
                 } else {
                     return Err(Error::LocalPr(
                         "Couldn't read review threads: the PR on screen is not a local PR"
@@ -552,7 +572,7 @@ impl App {
                 }
             }
         }
-        Ok(())
+        Ok(to_ask)
     }
 
     pub fn update_screens(&mut self) -> Res<()> {
