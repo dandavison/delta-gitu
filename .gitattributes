@@ -4,4 +4,4 @@ src/tests/fixtures/** -text
 
 # The agents' skill is printed as delta has it, and is markdown with YAML front
 # matter, which must keep LF line endings on Windows too.
-src/review/agent_instructions.md text eol=lf
+src/pr/agent_instructions.md text eol=lf
