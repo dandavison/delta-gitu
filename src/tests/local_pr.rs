@@ -4434,12 +4434,18 @@ fn review_sync_refuses_to_create_a_pr_whose_diff_on_github_would_not_be_the_one_
         .unwrap_err()
         .to_string();
 
-    // Whether main's commit belongs on GitHub is the user's to judge: no command is suggested.
+    // Whether main's commit belongs on GitHub is the user's to judge: both ways out are named.
+    let main = run(&ctx.dir, &["git", "merge-base", "main", "feature"]);
     assert!(
-        error.contains("Your local branch feature has 1 commit from main that GitHub's main"),
+        error.ends_with(&format!(
+            ": Your branch feature is based on 1 commit of main that \
+             GitHub's main doesn't have ({}), so GitHub would show it in the PR. Push main \
+             (git push origin main), or rebase feature onto GitHub's main \
+             (git rebase --onto origin/main main feature).",
+            &main.trim()[..7]
+        )),
         "{error}"
     );
-    assert!(!error.contains("To get there"), "{error}");
     assert!(github.created.borrow().is_empty());
     let pushed = run(&ctx.remote_dir, &["git", "branch", "--list", "feature"]);
     assert!(pushed.trim().is_empty(), "{pushed}");
