@@ -257,9 +257,11 @@ impl OutOfStep {
             ),
             Shortfall::NotOnGitHub => format!("Your local branch {branch} is not on GitHub"),
             Shortfall::BaseNotOnGitHub { commits } => format!(
-                "Your local branch {branch} has {} from {base} that GitHub's {base} doesn't: {}",
+                "Your branch {branch} is based on {} of {base} that GitHub's {base} doesn't have \
+                 ({}), so GitHub would show {} in the PR",
                 count(commits.len()),
-                commits.join(", ")
+                commits.join(", "),
+                if commits.len() == 1 { "it" } else { "them" }
             ),
             Shortfall::BaseBehind => {
                 format!("Your local {base} is missing commits that GitHub's {base} has")
@@ -271,10 +273,6 @@ impl OutOfStep {
     pub fn requirement(&self) -> String {
         let base = &self.base;
         match (&self.shortfall, self.purpose) {
-            (Shortfall::BaseNotOnGitHub { .. }, _) => format!(
-                "To create a PR on GitHub, the commits your branch has from {base} must be on \
-                 GitHub's {base}, or GitHub would show them in the PR"
-            ),
             (Shortfall::BaseBehind, _) => format!(
                 "To create a PR on GitHub, your local {base} must contain every commit of \
                  GitHub's {base}"
@@ -360,6 +358,17 @@ impl fmt::Display for OutOfStep {
                 }
             }
             (Purpose::Review, _, Shortfall::Diverged(_)) => write!(f, "{}.", self.problem())?,
+            // Whether the base's commits belong on GitHub is the user's to judge, so delta names
+            // both ways out and runs neither.
+            (_, _, Shortfall::BaseNotOnGitHub { .. }) => {
+                let (branch, base, remote) = (&self.branch, &self.base, &self.remote);
+                write!(
+                    f,
+                    "{}. Push {base} (git push {remote} {base}), or rebase {branch} onto \
+                     GitHub's {base} (git rebase --onto {remote}/{base} {base} {branch}).",
+                    self.problem()
+                )?;
+            }
             _ => {
                 write!(f, "{}. {}.", self.problem(), self.requirement())?;
                 if let Some(command) = self.command() {
