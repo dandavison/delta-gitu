@@ -786,6 +786,34 @@ fn x_on_a_line_folds_its_file_and_moves_the_cursor_onto_the_file() {
     assert_eq!(github.viewed.borrow()["lines.txt"], ViewedState::Unviewed);
 }
 
+/// x on a comment ticks the file the comment's thread is on.
+#[test]
+fn x_on_a_comment_ticks_its_file() {
+    let mut ctx = setup_clone!();
+    let github = setup(&ctx);
+    github
+        .viewed
+        .borrow_mut()
+        .insert("lines.txt".to_owned(), ViewedState::Unviewed);
+    *github.threads.borrow_mut() = vec![thread(
+        "t1",
+        Some((Side::New, 2)),
+        false,
+        &[("alice", "Why new?")],
+    )];
+    let mut app = init_app(&mut ctx, &github);
+    ctx.update(&mut app, keys("RR/Why new<enter>"));
+
+    ctx.update(&mut app, keys("x"));
+
+    assert_eq!(github.viewed.borrow()["lines.txt"], ViewedState::Viewed);
+    assert!(
+        line_with(&ctx, "lines.txt").contains("[x]"),
+        "{}",
+        ctx.redact_buffer()
+    );
+}
+
 #[test]
 fn refresh_reads_the_checkboxes_again() {
     let mut ctx = setup_clone!();
