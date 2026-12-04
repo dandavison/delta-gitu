@@ -129,6 +129,23 @@ fn unpushable(backend: &dyn PrBackend, threads: &[Thread]) -> Res<HashSet<String
     }
 }
 
+/// The PR in one line, as of `version`: when that is not the branch's own range, as when `R R`
+/// opens one commit, the summary counts and shows that range's commits.
+fn summary(
+    backend: &dyn PrBackend,
+    version: Option<local::Version>,
+) -> Res<Option<local::PrSummary>> {
+    let mut summary = backend.summary()?;
+    if let (Some(summary), Some(local), Some(version)) =
+        (summary.as_mut(), backend.as_local(), version)
+        && version != local.version()?
+    {
+        summary.commits = local.count_commits(version.head, version.merge_base)?;
+        summary.range = Some(version);
+    }
+    Ok(summary)
+}
+
 /// How the branch of `backend`'s PR stands against GitHub's PR, when it isn't where GitHub has it:
 /// what is wrong, that links to GitHub may be on the wrong lines, and a command to fix it where
 /// one can do no harm.
@@ -184,7 +201,7 @@ impl PrState {
             git: RefCell::new(None),
             pending_review: RefCell::new(backend.pending_review()?),
             out_of_step: RefCell::new(out_of_step(backend.as_ref())?),
-            summary: RefCell::new(backend.summary()?),
+            summary: RefCell::new(summary(backend.as_ref(), version)?),
             asking: std::cell::Cell::new(false),
             pushed: std::cell::Cell::new(pushed),
             view: std::cell::Cell::new(initial_view),
@@ -197,7 +214,7 @@ impl PrState {
         *self.unpushable.borrow_mut() = unpushable(self.backend.as_ref(), threads)?;
         *self.pending_review.borrow_mut() = self.backend.pending_review()?;
         *self.out_of_step.borrow_mut() = out_of_step(self.backend.as_ref())?;
-        *self.summary.borrow_mut() = self.backend.summary()?;
+        *self.summary.borrow_mut() = summary(self.backend.as_ref(), self.version.get())?;
         if let Some(local) = self.backend.as_local() {
             *self.walkthroughs.borrow_mut() = local.walkthroughs()?;
         }

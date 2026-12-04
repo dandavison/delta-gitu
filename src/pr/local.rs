@@ -289,7 +289,7 @@ impl LocalBackend {
     }
 
     /// How many commits `from` has that `since` doesn't.
-    fn count_commits(&self, from: Oid, since: Oid) -> Res<usize> {
+    pub(crate) fn count_commits(&self, from: Oid, since: Oid) -> Res<usize> {
         let error = |e: git2::Error| Error::LocalPr(format!("Couldn't count commits: {e}"));
         let mut walk = self.repo.revwalk().map_err(error)?;
         walk.push(from).map_err(error)?;
@@ -2463,6 +2463,9 @@ pub(crate) struct PrSummary {
     pub base: String,
     pub link: Option<GitHubLink>,
     pub commits: usize,
+    /// The commits shown, when they are not the branch's own, as when `R R` opens one
+    /// commits.
+    pub range: Option<Version>,
     pub pending: Option<PendingReview>,
     /// Active `delta tui review listen` processes watching this PR.
     pub listeners: Vec<Listener>,
@@ -2533,6 +2536,7 @@ fn summarize(repo: &Repository, file: &PrFile, base_ref: &str, head: &str) -> Re
         pending: pending_review(file),
         link: file.github_pr.clone(),
         commits,
+        range: None,
         listeners: active_listeners(repo.commondir(), head, Some(&file.base))?,
     })
 }
@@ -2576,7 +2580,18 @@ impl PrSummary {
                 }
             });
         }
-        parts.push((count(self.commits, "commit"), base));
+        let short = super::walkthrough::short_oid;
+        parts.extend(match (self.range, self.commits) {
+            (None, n) => vec![(count(n, "commit"), base)],
+            (Some(range), 1) => vec![(format!("commit {}", short(range.head)), base)],
+            (Some(range), n) => vec![
+                (
+                    format!("{}..{}", short(range.merge_base), short(range.head)),
+                    base,
+                ),
+                (count(n, "commit"), base),
+            ],
+        });
         if let Some(link) = &self.link
             && matches!(link.state, Some(PrState::Open) | None)
             && let Some(described) = &link.described
