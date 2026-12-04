@@ -3889,6 +3889,46 @@ fn markdown_rendering_of_pr_body_and_comments_is_cached_across_redecorates() {
     assert_eq!(calls_after_nav, calls_after_open);
 }
 
+/// `g r` renders the markdown of the PR body and comments again, so that it follows a change to
+/// the user's config made during the session, such as delta switching between light and dark.
+#[test]
+fn refresh_renders_pr_body_and_comment_markdown_again() {
+    let mut ctx = setup_clone!();
+    let github = setup(&ctx);
+    *github.title.borrow_mut() = Some("Fix caching bug".to_owned());
+    *github.body.borrow_mut() = Some("# Summary\n\nFixes the bug.".to_owned());
+    *github.threads.borrow_mut() = vec![thread(
+        "t1",
+        Some((Side::New, 2)),
+        false,
+        &[("alice", "# Note\nLooks good.")],
+    )];
+    let dark = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mode = Arc::clone(&dark);
+    ctx.config().general.markdown_renderer =
+        crate::config::MarkdownRenderer::new(move |input, _width, file| {
+            let underline = if mode.load(std::sync::atomic::Ordering::SeqCst) {
+                "dark═"
+            } else {
+                "light"
+            };
+            Ok(super::markdown::fake_render(input, file).replace("═════", underline))
+        });
+    ctx.config().general.diff_renderer.enabled_features =
+        crate::config::EnabledFeatures::new(|_| vec!["render-markdown".to_owned()]);
+    let mut app = init_app(&mut ctx, &github);
+
+    ctx.update(&mut app, keys("RR"));
+    let light = screen_text(&ctx);
+    assert!(light.contains("light"), "{light}");
+
+    dark.store(true, std::sync::atomic::Ordering::SeqCst);
+    ctx.update(&mut app, keys("gr"));
+    let dark = screen_text(&ctx);
+    assert!(dark.contains("dark═"), "{dark}");
+    assert!(!dark.contains("light"), "{dark}");
+}
+
 /// A failing markdown renderer reports its error at the top of the review and falls back
 /// to plain wrapped text for the PR body.
 #[test]
