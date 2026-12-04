@@ -77,6 +77,8 @@ pub(crate) struct State {
     enable_async_cmds: bool,
     pub debug: bool,
     pub current_cmd_log: CmdLog,
+    /// When a transient flash message in `current_cmd_log` should clear itself.
+    pub(crate) flash_until: Option<Instant>,
     pub prompt: prompt::Prompt,
     pub picker: Option<PickerState>,
     /// The commit `select_commit` named, read by [`App::pick_commit`].
@@ -315,6 +317,7 @@ impl App {
                 busy: None,
                 pending_menu: None,
                 current_cmd_log: CmdLog::new(),
+                flash_until: None,
                 prompt,
                 picker: None,
                 picked_commit: None,
@@ -466,6 +469,14 @@ impl App {
             self.stage_redraw();
         }
 
+        if let Some(until) = self.state.flash_until
+            && Instant::now() >= until
+        {
+            self.state.flash_until = None;
+            self.state.current_cmd_log.clear();
+            self.stage_redraw();
+        }
+
         if self.state.needs_redraw {
             self.redraw_now(term)?;
         }
@@ -487,12 +498,16 @@ impl App {
     }
 
     /// How long the event loop waits for an event before it updates anyway: its tick, or less if
-    /// a render at the terminal's new width is due sooner.
+    /// a render at the terminal's new width or clearing a flash message is due sooner.
     pub(crate) fn poll_timeout(&self, max_tick_delay: Duration, now: Instant) -> Duration {
-        match self.resize_render_due() {
-            Some(due) => max_tick_delay.min(due.saturating_duration_since(now)),
-            None => max_tick_delay,
+        let mut timeout = max_tick_delay;
+        for due in [self.resize_render_due(), self.state.flash_until]
+            .into_iter()
+            .flatten()
+        {
+            timeout = timeout.min(due.saturating_duration_since(now));
         }
+        timeout
     }
 
     /// When the screens are due to be rendered again at the terminal's width, if any screen's rows
@@ -678,10 +693,7 @@ impl App {
             Event::Key(mut key) => {
                 if self.state.pending_cmd.is_none() {
                     self.state.current_cmd_log.clear();
-                }
-
-                if self.state.pending_cmd.is_none() {
-                    self.state.current_cmd_log.clear();
+                    self.state.flash_until = None;
                 }
 
                 // The key received changes as shift is pressed: '/' becomes '?'
@@ -1040,13 +1052,23 @@ impl App {
 
     /// Displays an `Info` message to the CmdLog.
     pub fn display_info<S: Into<Cow<'static, str>>>(&mut self, message: S) {
+        self.state.flash_until = None;
         self.state
             .current_cmd_log
             .push(CmdLogEntry::Info(message.into().into_owned()));
     }
 
+    /// Displays a transient `Info` message that clears itself after [`FLASH_DURATION`].
+    pub fn display_flash<S: Into<Cow<'static, str>>>(&mut self, message: S) {
+        self.state
+            .current_cmd_log
+            .push(CmdLogEntry::Info(message.into().into_owned()));
+        self.state.flash_until = Some(Instant::now() + FLASH_DURATION);
+    }
+
     /// Displays an `Error` message to the CmdLog.
     pub fn display_error<S: Into<Cow<'static, str>>>(&mut self, message: S) {
+        self.state.flash_until = None;
         self.state
             .current_cmd_log
             .push(CmdLogEntry::Error(message.into().into_owned()));
@@ -1796,6 +1818,9 @@ const COMMIT_PICK_LIMIT: usize = 256;
 /// a burst of resizes runs the renderer once. Terminals delay their own resize signals too: kitty
 /// by 100ms where the system does not report the end of a resize, Ghostty by 25ms.
 const RESIZE_RENDER_DELAY: Duration = Duration::from_millis(50);
+
+/// How long a transient flash message (such as a feature toggle) stays visible before clearing.
+const FLASH_DURATION: Duration = Duration::from_millis(500);
 
 pub(crate) fn root_menu(config: &Config) -> Option<Menu> {
     if config.general.always_show_help.enabled {

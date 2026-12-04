@@ -1,5 +1,6 @@
 ---
 source: src/tests/difftastic.rs
+assertion_line: 69
 expression: ctx.redact_buffer()
 ---
  modify src.rs                                                                  |
@@ -20,6 +21,6 @@ expression: ctx.redact_buffer()
 commit "),                                                                      |
 ▌-                && self.line.starts_with("+Subproject commit ")               |
 ▌+            _ => false,                                                       |
-▌+        }                                                                     |
-▌     }                                                                         |
-styles_hash: 7c33cbcc4dc13d93
+────────────────────────────────────────────────────────────────────────────────|
+> difftastic: on                                                                |
+styles_hash: ad98d0b45faadd5d

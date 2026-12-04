@@ -642,7 +642,7 @@ impl OpTrait for RendererFeatures {
                         if key != ' ' {
                             set_feature_key(app, name, key);
                         } else if !is_command(name) && !is_view(name) {
-                            toggle_feature(app, name)?;
+                            toggle_feature_quiet(app, name)?;
                         }
                     }
                 }
@@ -794,6 +794,14 @@ pub(crate) const MARKDOWN: &str = "render-markdown";
 const PLUS_MINUS_MARKERS: &str = "plus-minus-markers";
 
 pub(crate) fn toggle_feature(app: &mut App, feature: &str) -> Res<()> {
+    toggle_feature_with(app, feature, true)
+}
+
+fn toggle_feature_quiet(app: &mut App, feature: &str) -> Res<()> {
+    toggle_feature_with(app, feature, false)
+}
+
+fn toggle_feature_with(app: &mut App, feature: &str, flash: bool) -> Res<()> {
     let enabled = enabled_by_config(&app.state);
     if feature == DIFFTASTIC
         && !is_enabled(&app.state, feature, &enabled)
@@ -827,7 +835,16 @@ pub(crate) fn toggle_feature(app: &mut App, feature: &str) -> Res<()> {
         feature,
         is_enabled_by_config(feature, &enabled),
     );
-    app.rerender_screens()
+    app.rerender_screens()?;
+    if flash {
+        let state = if is_enabled(&app.state, feature, &enabled) {
+            "on"
+        } else {
+            "off"
+        };
+        app.display_flash(format!("{feature}: {state}"));
+    }
+    Ok(())
 }
 
 /// Whether `feature` is enabled: enabled in-session, or enabled by the user's own
