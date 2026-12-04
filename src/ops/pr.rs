@@ -1612,7 +1612,7 @@ impl OpTrait for MessageAgent {
     }
 
     fn display(&self, _state: &State) -> String {
-        "Send message".into()
+        "Send message to agent (@name)".into()
     }
 }
 

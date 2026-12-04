@@ -225,23 +225,26 @@ pub(crate) fn layout_menu<'a>(layout: &mut UiTree<'a>, state: &'a State, size: (
             column.push(Line::Blank);
         }
         column.push(heading(if is_pr { "Review" } else { "Threads" }.into()));
-        column.extend(binds(
-            review_binds
-                .into_iter()
-                .map(|bind| {
-                    let display = match bind.op {
-                        Op::Discard => "Delete comment".to_owned(),
-                        Op::WriteComment => match crate::ops::pr::comment_of(&item.data) {
-                            Some(_) => "Reply".to_owned(),
-                            None => "Write a comment".to_owned(),
-                        },
-                        Op::EditComment => "Edit comment".to_owned(),
-                        _ => bind.op.clone().implementation().display(state),
-                    };
-                    (bind.raw.as_str().into(), MenuValue::Text(display.into()))
-                })
-                .collect(),
-        ));
+        let mut rows: Vec<(Cow<'_, str>, MenuValue<'_>)> = Vec::new();
+        for bind in review_binds {
+            let display = match bind.op {
+                Op::Discard => "Delete comment".to_owned(),
+                Op::WriteComment => match crate::ops::pr::comment_of(&item.data) {
+                    Some(_) => "Reply".to_owned(),
+                    None => "Write a comment".to_owned(),
+                },
+                Op::EditComment => "Edit comment".to_owned(),
+                _ => bind.op.clone().implementation().display(state),
+            };
+            rows.push((bind.raw.as_str().into(), MenuValue::Text(display.into())));
+            if bind.op == Op::MessageAgent && pending.menu == Menu::Help {
+                rows.push((
+                    Cow::Owned(format!("{}/", bind.raw)),
+                    MenuValue::Text("Agent prompts (walkthrough, review)".into()),
+                ));
+            }
+        }
+        column.extend(binds(rows));
     }
     if has_review && pending.menu == Menu::Help {
         let mut editor_binds: Vec<(Cow<'_, str>, MenuValue<'_>)> = config
