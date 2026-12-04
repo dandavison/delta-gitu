@@ -411,6 +411,38 @@ pub(crate) fn renderer_command(
     Some(command)
 }
 
+/// Render a whole file directly through `cat_command` (e.g. `delta --paging=never cat`) with
+/// OSC 1717 V1 metadata, avoiding a synthetic diff.
+pub(crate) fn render_file_with_cat(
+    command: &[String],
+    params: &crate::items::RenderParams,
+    dir: Option<&Path>,
+    display_path: &str,
+    disk_path: &Path,
+) -> Result<String, String> {
+    let mut cmd =
+        renderer_command(command, params, dir).ok_or_else(|| "cat_command is empty".to_owned())?;
+    cmd.arg("--file-name")
+        .arg(display_path)
+        .arg(disk_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = cmd
+        .output()
+        .map_err(|err| format!("failed to run {}: {err}", command[0]))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let msg = stderr.trim();
+        return Err(if msg.is_empty() {
+            format!("{} exited with {}", command[0], output.status)
+        } else {
+            msg.to_owned()
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
 /// Whether `path` has a markdown file extension.
 pub(crate) fn is_markdown_path(path: &str) -> bool {
     std::path::Path::new(path)

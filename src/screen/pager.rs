@@ -472,6 +472,16 @@ impl Source {
                 {
                     return Ok((Stream::from_rendered(patch, rendered), shape));
                 }
+                if !config.general.diff_renderer.cat_command.is_empty() {
+                    let rendered = crate::diff_renderer::render_file_with_cat(
+                        &config.general.diff_renderer.cat_command,
+                        params,
+                        repo.and_then(|r| r.workdir()),
+                        display_path,
+                        disk_path,
+                    );
+                    return Ok((Stream::from_rendered(patch, rendered), shape));
+                }
                 (Input::Text(patch), shape, None)
             }
             Source::Unstructured { text, truncated } => (
