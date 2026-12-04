@@ -3832,8 +3832,6 @@ fn pr_body_and_comments_render_through_markdown_renderer_when_configured() {
         &[("alice", "# Note\nLooks good.")],
     )];
     ctx.config().general.markdown_renderer = super::markdown::fake_markdown_renderer();
-    ctx.config().general.diff_renderer.enabled_features =
-        crate::config::EnabledFeatures::new(|_| vec!["render-markdown".to_owned()]);
     let mut app = init_app(&mut ctx, &github);
 
     ctx.update(&mut app, keys("RR"));
@@ -3872,8 +3870,6 @@ fn markdown_rendering_of_pr_body_and_comments_is_cached_across_redecorates() {
             counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(super::markdown::fake_render(input, file))
         });
-    ctx.config().general.diff_renderer.enabled_features =
-        crate::config::EnabledFeatures::new(|_| vec!["render-markdown".to_owned()]);
     let mut app = init_app(&mut ctx, &github);
 
     ctx.update(&mut app, keys("RR"));
@@ -3914,8 +3910,6 @@ fn refresh_renders_pr_body_and_comment_markdown_again() {
             };
             Ok(super::markdown::fake_render(input, file).replace("═════", underline))
         });
-    ctx.config().general.diff_renderer.enabled_features =
-        crate::config::EnabledFeatures::new(|_| vec!["render-markdown".to_owned()]);
     let mut app = init_app(&mut ctx, &github);
 
     ctx.update(&mut app, keys("RR"));
@@ -3939,8 +3933,6 @@ fn failing_markdown_renderer_shows_error_and_falls_back_to_plain_text() {
     *github.body.borrow_mut() = Some("# Summary\nBody text.".to_owned());
     ctx.config().general.markdown_renderer =
         super::markdown::failing_markdown_renderer("fake renderer failed");
-    ctx.config().general.diff_renderer.enabled_features =
-        crate::config::EnabledFeatures::new(|_| vec!["render-markdown".to_owned()]);
     let mut app = init_app(&mut ctx, &github);
 
     ctx.update(&mut app, keys("RR"));
@@ -3949,10 +3941,11 @@ fn failing_markdown_renderer_shows_error_and_falls_back_to_plain_text() {
     assert!(screen.contains("Body text."), "{screen}");
 }
 
-/// Toggling `render-markdown` (`#`) reactively turns markdown rendering on and off for the PR
-/// body and comment bodies.
+/// The PR body and comment bodies render as markdown without the `render-markdown` feature, and
+/// toggling it (`#`), which controls only newly added markdown files in diffs, leaves them
+/// rendered.
 #[test]
-fn render_markdown_toggle_controls_pr_body_and_comment_markdown() {
+fn pr_body_and_comment_markdown_render_whether_or_not_render_markdown_is_enabled() {
     let mut ctx = setup_clone!();
     let github = setup(&ctx);
     *github.title.borrow_mut() = Some("Fix caching bug".to_owned());
@@ -3966,24 +3959,17 @@ fn render_markdown_toggle_controls_pr_body_and_comment_markdown() {
     ctx.config().general.markdown_renderer = super::markdown::fake_markdown_renderer();
     let mut app = init_app(&mut ctx, &github);
 
-    // Off by default: raw markdown is shown.
     ctx.update(&mut app, keys("RR"));
     let off = screen_text(&ctx);
-    assert!(off.contains("# Summary"), "{off}");
-    assert!(off.contains("# Note"), "{off}");
-    assert!(!off.contains("═════"), "{off}");
+    assert!(off.contains("Summary"), "{off}");
+    assert!(off.contains("═════"), "{off}");
+    assert!(!off.contains("# Summary"), "{off}");
+    assert!(off.contains("Note"), "{off}");
+    assert!(!off.contains("# Note"), "{off}");
 
-    // Press `#` to enable `render-markdown`: rendered markdown appears.
     ctx.update(&mut app, keys("#"));
     let on = screen_text(&ctx);
     assert!(on.contains("═════"), "{on}");
     assert!(!on.contains("# Summary"), "{on}");
     assert!(!on.contains("# Note"), "{on}");
-
-    // Press `#` again to disable `render-markdown`: raw markdown returns.
-    ctx.update(&mut app, keys("#"));
-    let off_again = screen_text(&ctx);
-    assert!(off_again.contains("# Summary"), "{off_again}");
-    assert!(off_again.contains("# Note"), "{off_again}");
-    assert!(!off_again.contains("═════"), "{off_again}");
 }
