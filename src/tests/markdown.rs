@@ -149,3 +149,42 @@ fn new_markdown_file_in_git_log_p_renders_when_toggled() {
     assert!(screen.contains("details"), "{screen}");
     assert!(!screen.contains("# Log Note"), "{screen}");
 }
+
+/// An in-process `builtin` markdown renderer renders both newly added markdown files in diffs
+/// (`#`) and whole markdown files in the file view (`.`) without spawning an external command.
+#[test]
+fn builtin_markdown_renderer_renders_diffs_and_file_view() {
+    let mut ctx = setup_clone!();
+    commit(&ctx.dir, "notes.md", "# Builtin Title\n\nbody line\n");
+    ctx.config().general.markdown_renderer.builtin =
+        crate::config::MarkdownRenderer::new(|input, _width, file| {
+            let mut out = String::from("\x1b]1717;1\x1b\\\n");
+            for (i, line) in input.lines().enumerate() {
+                let n = i + 1;
+                if let Some(title) = line.strip_prefix("# ") {
+                    out.push_str(&format!("\x1b]1717;1;c;{n};;{file}\x1b\\{title}\n"));
+                    out.push_str(&format!("\x1b]1717;1;c;{n};;{file}\x1b\\═════\n"));
+                } else if line.is_empty() {
+                    out.push('\n');
+                } else {
+                    out.push_str(&format!("\x1b]1717;1;c;{n};;{file}\x1b\\{line}\n"));
+                }
+            }
+            Ok(out)
+        });
+    let mut app = ctx.init_app_as_pager_of(&["git", "show", "--format=%s"]);
+
+    ctx.update(&mut app, keys("#"));
+    let diff_screen = ctx.redact_buffer();
+    assert!(diff_screen.contains("Builtin Title"), "{diff_screen}");
+    assert!(diff_screen.contains("═════"), "{diff_screen}");
+    assert!(!diff_screen.contains("# Builtin Title"), "{diff_screen}");
+
+    // Open the whole file view (`.`) and verify the builtin renderer is used there too.
+    ctx.update(&mut app, keys("j."));
+    let file_screen = ctx.redact_buffer();
+    assert!(file_screen.contains("Builtin Title"), "{file_screen}");
+    assert!(file_screen.contains("═════"), "{file_screen}");
+    assert!(file_screen.contains("body line"), "{file_screen}");
+    assert!(!file_screen.contains("# Builtin Title"), "{file_screen}");
+}

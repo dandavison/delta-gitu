@@ -176,10 +176,7 @@ fn stale_out_of_step_warning_is_not_shown_while_asking_github() {
     let screen = wait_for(&mut ctx, &mut app, |screen| {
         !screen.contains("asking GitHub")
     });
-    assert!(
-        !screen.contains("Your local branch"),
-        "{screen}"
-    );
+    assert!(!screen.contains("Your local branch"), "{screen}");
 }
 
 /// When the branch moves externally while a PR screen is open (e.g. after pulling commits that

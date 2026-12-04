@@ -135,6 +135,41 @@ impl Drop for OnExit<'_> {
 }
 
 impl Stream {
+    /// A finished stream whose input `text` was rendered in-process to `rendered`.
+    pub(crate) fn from_rendered(text: String, rendered: Result<String, String>) -> Self {
+        let input = text.into_bytes();
+        let input_rows = input.iter().filter(|&&b| b == b'\n').count();
+        let fed = input.len();
+        let (rendered_bytes, rendered_rows, renderer_failed) = match rendered {
+            Ok(out) => {
+                let bytes = out.into_bytes();
+                let rows = bytes.iter().filter(|&&b| b == b'\n').count();
+                (Some(bytes), rows, None)
+            }
+            Err(err) => (None, 0, Some(err)),
+        };
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                input,
+                input_rows,
+                truncated: false,
+                input_done: true,
+                refused: None,
+                has_renderer: true,
+                rendered: rendered_bytes,
+                rendered_rows,
+                rendered_done: true,
+                renderer_failed,
+                stands_for: HashMap::new(),
+                fed,
+                abandoned: false,
+                command: None,
+            }),
+            changed: Condvar::new(),
+        });
+        Self { shared }
+    }
+
     /// Start `input` writing into `renderer`, reading at most `limit` bytes of
     /// it. Without a renderer, or with one that cannot be started (which is
     /// said, as a renderer failing is), the input is only read.

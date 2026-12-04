@@ -812,9 +812,8 @@ fn toggle_feature_with(app: &mut App, feature: &str, flash: bool) -> Res<()> {
     }
     if feature == MARKDOWN
         && !is_enabled(&app.state, feature, &enabled)
-        && let Err(failure) = crate::diff_renderer::check_markdown(
-            &app.state.config.general.markdown_renderer.command,
-        )
+        && let Err(failure) =
+            crate::diff_renderer::check_markdown(&app.state.config.general.markdown_renderer)
     {
         app.display_error(failure);
         return Ok(());

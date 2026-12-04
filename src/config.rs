@@ -225,13 +225,60 @@ pub struct DifftasticConfig {
     pub command: Vec<String>,
 }
 
+type MarkdownRenderFn = dyn Fn(&str, usize, &str) -> Result<String, String> + Send + Sync;
+
+/// In-process markdown renderer supplied by the host (for example `delta` embedding
+/// `pulldown-cmark-mdcat`). Receives `(raw_markdown, width, file_path)` and returns ANSI output
+/// carrying OSC 1717 records.
+#[derive(Clone, Default)]
+pub struct MarkdownRenderer(Option<Arc<MarkdownRenderFn>>);
+
+impl MarkdownRenderer {
+    pub fn new(
+        f: impl Fn(&str, usize, &str) -> Result<String, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Some(Arc::new(f)))
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub fn render(
+        &self,
+        input: &str,
+        width: usize,
+        file_path: &str,
+    ) -> Option<Result<String, String>> {
+        self.0.as_ref().map(|f| f(input, width, file_path))
+    }
+}
+
+impl std::fmt::Debug for MarkdownRenderer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("MarkdownRenderer")
+            .field(&self.0.is_some())
+            .finish()
+    }
+}
+
 #[derive(Default, Debug, Deserialize)]
 pub struct MarkdownRendererConfig {
     /// Markdown renderer command as `[executable, ...args]` for `.md` files in the file view (`.`).
     /// gitu adds `--columns <width>` and `--file-name <path>`, sets `OSC1717=V1`, and pipes the
-    /// raw markdown on stdin.
+    /// raw markdown on stdin. When set, overrides [`Self::builtin`].
     #[serde(default)]
     pub command: Vec<String>,
+    /// In-process markdown renderer supplied by the host, used when [`Self::command`] is empty.
+    #[serde(skip)]
+    pub builtin: MarkdownRenderer,
+}
+
+impl MarkdownRendererConfig {
+    /// Whether any markdown renderer (external command or host builtin) is configured.
+    pub fn is_available(&self) -> bool {
+        !self.command.is_empty() || self.builtin.is_set()
+    }
 }
 
 #[derive(Default, Debug, Deserialize)]
@@ -696,6 +743,7 @@ impl Config {
         resolved.git_config = renderer.git_config.clone();
         resolved.options = renderer.options.clone();
         resolved.side_by_side = renderer.side_by_side.clone();
+        config.general.markdown_renderer.builtin = self.general.markdown_renderer.builtin.clone();
         Ok(config)
     }
 }

@@ -463,25 +463,34 @@ impl Source {
                 let raw = whole_file_content(disk_path, display_path)?;
                 let patch = whole_file_patch(display_path, &raw);
                 if crate::diff_renderer::is_markdown_path(display_path)
-                    && !config.general.markdown_renderer.command.is_empty()
+                    && config.general.markdown_renderer.is_available()
                     && !params.features.iter().any(|f| f == "-render-markdown")
                 {
-                    let renderer = crate::diff_renderer::markdown_renderer_command(
-                        &config.general.markdown_renderer.command,
-                        params,
+                    if !config.general.markdown_renderer.command.is_empty() {
+                        let renderer = crate::diff_renderer::markdown_renderer_command(
+                            &config.general.markdown_renderer.command,
+                            params,
+                            display_path,
+                        );
+                        let stream = Stream::start_with_difftastic(
+                            Input::Split {
+                                text: patch,
+                                renderer_input: raw,
+                            },
+                            renderer,
+                            config.general.max_input_bytes,
+                            None,
+                        )
+                        .map_err(Error::GitDiff)?;
+                        return Ok((stream, shape));
+                    }
+                    if let Some(rendered) = config.general.markdown_renderer.builtin.render(
+                        &raw,
+                        params.width(),
                         display_path,
-                    );
-                    let stream = Stream::start_with_difftastic(
-                        Input::Split {
-                            text: patch,
-                            renderer_input: raw,
-                        },
-                        renderer,
-                        config.general.max_input_bytes,
-                        None,
-                    )
-                    .map_err(Error::GitDiff)?;
-                    return Ok((stream, shape));
+                    ) {
+                        return Ok((Stream::from_rendered(patch, rendered), shape));
+                    }
                 }
                 (Input::Text(patch), shape, None)
             }

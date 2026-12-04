@@ -9,8 +9,8 @@ use crate::{
     app::App,
     error::Error,
     pr::{
-        github::{GitHub, GitHubPr},
         Comment, Place, Side, Subject, Thread, ViewedState,
+        github::{GitHub, GitHubPr},
     },
 };
 use std::{collections::HashMap, process::Command, sync::Arc};
@@ -1969,8 +1969,8 @@ fn comment_counts_are_aligned_against_the_diffstats_bar() {
 #[test]
 fn delta_is_not_asked_which_features_are_enabled_on_every_rebuild() {
     use std::sync::{
-        atomic::{AtomicUsize, Ordering},
         Arc,
+        atomic::{AtomicUsize, Ordering},
     };
     let mut ctx = setup_clone!();
     let asked = Arc::new(AtomicUsize::new(0));

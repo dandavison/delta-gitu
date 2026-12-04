@@ -208,7 +208,7 @@ fn render_added_markdown_files(
 
     let mut markdown_files = HashMap::new();
     let mut failed = None;
-    if !params.markdown || config.general.markdown_renderer.command.is_empty() {
+    if !params.markdown || !config.general.markdown_renderer.is_available() {
         return (markdown_files, failed);
     }
     for (file_i, file_diff) in diff.file_diffs.iter().enumerate() {
@@ -220,10 +220,10 @@ fn render_added_markdown_files(
             continue;
         }
         let raw = added_file_content(diff.hunk_content(file_i, 0));
-        match crate::diff_renderer::run_markdown(
-            &config.general.markdown_renderer.command,
+        match crate::diff_renderer::render_markdown(
+            &config.general.markdown_renderer,
             &raw,
-            params,
+            params.width(),
             &path,
         ) {
             Ok(Some(rendered)) => {

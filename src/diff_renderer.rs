@@ -424,39 +424,51 @@ pub(crate) fn is_markdown_path(path: &str) -> bool {
         })
 }
 
-/// Check that the configured markdown renderer command can be started.
-pub(crate) fn check_markdown(command: &[String]) -> Result<(), String> {
-    let Some((program, args)) = command.split_first() else {
-        return Err(
-            "No markdown renderer is set: set markdown-renderer-command in git config's [delta] section"
-                .to_owned(),
-        );
-    };
-    match Command::new(program)
-        .args(args)
-        .arg("--version")
-        .env("OSC1717", OSC1717_ADVERTISED)
-        .output()
-    {
-        Ok(output) if output.status.success() => Ok(()),
-        Ok(output) => Err(format!("{program} --version exited with {}", output.status)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!(
-            "markdown renderer could not be started as {program}: program not found"
-        )),
-        Err(e) => Err(format!(
-            "markdown renderer could not be started as {program}: {e}"
-        )),
+/// Check that the configured markdown renderer (external command or host builtin) is available.
+pub(crate) fn check_markdown(
+    renderer: &crate::config::MarkdownRendererConfig,
+) -> Result<(), String> {
+    if let Some((program, args)) = renderer.command.split_first() {
+        return match Command::new(program)
+            .args(args)
+            .arg("--version")
+            .env("OSC1717", OSC1717_ADVERTISED)
+            .output()
+        {
+            Ok(output) if output.status.success() => Ok(()),
+            Ok(output) => Err(format!("{program} --version exited with {}", output.status)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!(
+                "markdown renderer could not be started as {program}: program not found"
+            )),
+            Err(e) => Err(format!(
+                "markdown renderer could not be started as {program}: {e}"
+            )),
+        };
     }
+    if renderer.builtin.is_set() {
+        return Ok(());
+    }
+    Err(
+        "No markdown renderer is set: set markdown-renderer-command in git config's [delta] section"
+            .to_owned(),
+    )
 }
 
-/// Run the markdown renderer command on raw markdown `input` for `file_path` at `params`'s width.
-pub(crate) fn run_markdown(
-    command: &[String],
+/// Render raw markdown `input` for `file_path` at `width` columns using `renderer.command` if set,
+/// else `renderer.builtin`.
+pub(crate) fn render_markdown(
+    renderer: &crate::config::MarkdownRendererConfig,
     input: &str,
-    params: &crate::items::RenderParams,
+    width: usize,
     file_path: &str,
 ) -> Result<Option<String>, String> {
-    run_markdown_at_width(command, input, params.width(), file_path)
+    if !renderer.command.is_empty() {
+        return run_markdown_at_width(&renderer.command, input, width, file_path);
+    }
+    match renderer.builtin.render(input, width, file_path) {
+        Some(result) => result.map(Some),
+        None => Ok(None),
+    }
 }
 
 /// Run `command` on raw markdown `input` for `file_path` at `width` columns, speaking OSC 1717.
