@@ -3274,6 +3274,81 @@ fn os_keeps_local_an_unpushable_draft_a_sync_stopped_posting() {
     assert!(comment["posting_since"].is_null(), "{file}");
 }
 
+/// A draft thread on a file that a later commit drops from the PR's diff is kept local-only by
+/// sync instead of being sent to GitHub as a file thread, while the remaining drafts are posted.
+#[test]
+fn os_keeps_local_a_draft_thread_on_a_file_no_longer_in_the_diff() {
+    let mut ctx = setup_clone!();
+    let github = setup(&ctx);
+    *github.head_from.borrow_mut() = Some(ctx.dir.clone());
+    let mut app = init_app(&mut ctx, &github);
+    ctx.update(
+        &mut app,
+        keys("RR/added<enter>ione<ctrl+s>/new<enter>itwo<ctrl+s>"),
+    );
+    // Drop `added.txt` from the branch so it is no longer in `main...feature`.
+    run(&ctx.dir, &["git", "rm", "added.txt"]);
+    run(&ctx.dir, &["git", "commit", "-m", "drop added.txt"]);
+    *github.commits.borrow_mut() = 3;
+    ctx.update(&mut app, keys("gr"));
+
+    ctx.update(&mut app, keys("Rs"));
+
+    assert_eq!(
+        *github.posted.borrow(),
+        vec![("R1 lines.txt:(New, 2)".to_owned(), "two".to_owned())]
+    );
+    let screen = screen_text(&ctx);
+    assert!(
+        screen.contains("1 thread kept local-only: file is not in the diff."),
+        "{screen}"
+    );
+    let file: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(feature_review_file(&ctx)).unwrap()).unwrap();
+    let added = file["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["anchor"]["path"] == "added.txt")
+        .expect("added.txt thread");
+    assert!(added["comments"][0]["review"].is_null(), "{file}");
+}
+
+/// A file-level draft thread on a file not in the PR's diff that a prior sync stopped while
+/// posting is kept local-only by the next sync, clearing `posting_since`.
+#[test]
+fn os_keeps_local_a_file_thread_not_in_the_diff_that_stopped_posting() {
+    let mut ctx = setup_clone!();
+    let github = setup(&ctx);
+    *github.head_from.borrow_mut() = Some(ctx.dir.clone());
+    let mut app = init_app(&mut ctx, &github);
+    ctx.update(&mut app, keys("RR/added<enter>ione<ctrl+s>"));
+    run(&ctx.dir, &["git", "rm", "added.txt"]);
+    run(&ctx.dir, &["git", "commit", "-m", "drop added.txt"]);
+    *github.commits.borrow_mut() = 3;
+    let path = feature_review_file(&ctx);
+    let mut file: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    file["threads"][0]["subject"] = "file".into();
+    file["threads"][0]["comments"][0]["posting_since"] = "2026-11-27T09:00:00-05:00".into();
+    fs::write(&path, serde_json::to_string_pretty(&file).unwrap()).unwrap();
+    ctx.update(&mut app, keys("gr"));
+
+    ctx.update(&mut app, keys("Rs"));
+
+    assert_eq!(*github.posted.borrow(), vec![]);
+    let screen = screen_text(&ctx);
+    assert!(
+        screen.contains("1 thread kept local-only: file is not in the diff."),
+        "{screen}"
+    );
+    let file: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let comment = &file["threads"][0]["comments"][0];
+    assert!(comment["review"].is_null(), "{file}");
+    assert!(comment["posting_since"].is_null(), "{file}");
+}
+
 /// A sync that posts only a reply says so, without counting threads it didn't post.
 #[test]
 fn os_posting_only_a_reply_says_so() {
