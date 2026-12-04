@@ -225,23 +225,52 @@ pub struct DifftasticConfig {
     pub command: Vec<String>,
 }
 
-type MarkdownRenderFn = dyn Fn(&str, usize, &str) -> Result<String, String> + Send + Sync;
+type MarkdownRenderFn =
+    dyn Fn(Option<&Path>, Option<&str>, &str, usize, &str) -> Result<String, String> + Send + Sync;
 
 /// In-process markdown renderer supplied by the host (for example `delta` embedding
-/// `pulldown-cmark-mdcat`). Receives `(raw_markdown, width, file_path)` and returns ANSI output
-/// carrying OSC 1717 records.
+/// `pulldown-cmark-mdcat`). Receives the repository directory and the features in force, as
+/// `DELTA_FEATURES` gives them, that the config was resolved with (both `None` for a config that
+/// was not resolved), then `(raw_markdown, width, file_path)`, and returns ANSI output carrying
+/// OSC 1717 records. It is called on each render, so that its output follows a change to the
+/// user's config, such as delta switching between light and dark.
 #[derive(Clone, Default)]
-pub struct MarkdownRenderer(Option<Arc<MarkdownRenderFn>>);
+pub struct MarkdownRenderer {
+    render: Option<Arc<MarkdownRenderFn>>,
+    dir: Option<PathBuf>,
+    features: Option<String>,
+}
 
 impl MarkdownRenderer {
     pub fn new(
-        f: impl Fn(&str, usize, &str) -> Result<String, String> + Send + Sync + 'static,
+        f: impl Fn(Option<&Path>, Option<&str>, &str, usize, &str) -> Result<String, String>
+        + Send
+        + Sync
+        + 'static,
     ) -> Self {
-        Self(Some(Arc::new(f)))
+        Self {
+            render: Some(Arc::new(f)),
+            dir: None,
+            features: None,
+        }
+    }
+
+    /// This renderer, rendering for the repository at `dir` with `features` in force.
+    fn resolved(&self, dir: &Path, features: Option<&str>) -> Self {
+        Self {
+            render: self.render.clone(),
+            dir: Some(dir.to_path_buf()),
+            features: features.map(str::to_owned),
+        }
     }
 
     pub fn is_set(&self) -> bool {
-        self.0.is_some()
+        self.render.is_some()
+    }
+
+    /// The features in force this renderer renders with, as `DELTA_FEATURES` gives them.
+    pub(crate) fn features(&self) -> Option<&str> {
+        self.features.as_deref()
     }
 
     pub fn render(
@@ -250,14 +279,22 @@ impl MarkdownRenderer {
         width: usize,
         file_path: &str,
     ) -> Option<Result<String, String>> {
-        self.0.as_ref().map(|f| f(input, width, file_path))
+        self.render.as_ref().map(|f| {
+            f(
+                self.dir.as_deref(),
+                self.features.as_deref(),
+                input,
+                width,
+                file_path,
+            )
+        })
     }
 }
 
 impl std::fmt::Debug for MarkdownRenderer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("MarkdownRenderer")
-            .field(&self.0.is_some())
+            .field(&self.render.is_some())
             .finish()
     }
 }
@@ -724,7 +761,7 @@ impl Config {
         resolved.git_config = renderer.git_config.clone();
         resolved.options = renderer.options.clone();
         resolved.side_by_side = renderer.side_by_side.clone();
-        config.general.markdown_renderer = self.general.markdown_renderer.clone();
+        config.general.markdown_renderer = self.general.markdown_renderer.resolved(dir, features);
         Ok(config)
     }
 }

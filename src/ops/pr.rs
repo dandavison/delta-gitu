@@ -825,6 +825,7 @@ pub(crate) fn reread_pr(app: &mut App) -> Res<()> {
         }
         threads.repin()?;
         *threads.options.borrow_mut() = None;
+        threads.markdown_cache.borrow_mut().clear();
     }
     Ok(())
 }

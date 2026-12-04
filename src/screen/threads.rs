@@ -40,7 +40,7 @@ impl MarkdownContext<'_> {
         if text.trim().is_empty() {
             return None;
         }
-        let key = (hash(text), width);
+        let key = (hash((renderer.features(), text)), width);
         let mut cache = self.cache.borrow_mut();
         let entry = cache.entry(key).or_insert_with(|| {
             let input = if text.ends_with('\n') {

@@ -3,12 +3,16 @@ use super::*;
 /// A fake in-process markdown renderer that emits OSC 1717 records for a heading + underline, a
 /// blank separator, and body lines.
 pub(super) fn fake_markdown_renderer() -> crate::config::MarkdownRenderer {
-    crate::config::MarkdownRenderer::new(|input, _width, file| Ok(fake_render(input, file)))
+    crate::config::MarkdownRenderer::new(|_dir, _features, input, _width, file| {
+        Ok(fake_render(input, file))
+    })
 }
 
 /// A markdown renderer that always fails with `message`.
 pub(super) fn failing_markdown_renderer(message: &'static str) -> crate::config::MarkdownRenderer {
-    crate::config::MarkdownRenderer::new(move |_input, _width, _file| Err(message.to_owned()))
+    crate::config::MarkdownRenderer::new(move |_dir, _features, _input, _width, _file| {
+        Err(message.to_owned())
+    })
 }
 
 pub(super) fn fake_render(input: &str, file: &str) -> String {

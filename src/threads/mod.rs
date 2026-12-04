@@ -10,7 +10,8 @@ use crate::text_area::TextArea;
 use crate::{Res, git::diff::Diff, gitu_diff::Status};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-/// Cached rendered markdown lines keyed by `(hash(command, text), width)`.
+/// Cached rendered markdown lines keyed by `(hash(features, text), width)`, where `features` are
+/// those the markdown renderer renders with. `g r` clears it, as the user's config may have changed.
 pub(crate) type MarkdownCache =
     HashMap<(u64, usize), Result<Vec<crate::diff_renderer::ParsedLine>, String>>;
 
