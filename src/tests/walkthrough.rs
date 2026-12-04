@@ -1096,3 +1096,22 @@ fn review_menu_hides_walkthrough_when_none_exists() {
         "R menu should show walkthrough once one exists:\n{review_menu_with}"
     );
 }
+
+#[test]
+fn help_in_review_hints_at_agent_mentions_and_prompt_picker() {
+    let mut ctx = setup_clone!();
+    local_pr::setup(&mut ctx);
+
+    let mut app = local_pr::init_app(&mut ctx);
+    ctx.resize(&mut app, &[(120, 40)]);
+    ctx.update(&mut app, keys("RR?"));
+    let help = ctx.redact_buffer();
+    assert!(
+        help.contains("Send message to agent (@name)"),
+        "expected @ hint in ? help:\n{help}"
+    );
+    assert!(
+        help.contains("@/") && help.contains("Agent prompts (walkthrough, review)"),
+        "expected @/ prompt picker hint in ? help:\n{help}"
+    );
+}
