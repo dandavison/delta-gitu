@@ -764,17 +764,32 @@ impl World {
                 let line = self.lines[thread];
                 let laptop = &self.dirs[&Store::Laptop];
                 let text = std::fs::read_to_string(laptop.join(FILE)).unwrap();
-                let text = text.replace(&format!("new{line}\n"), &format!("changed{line}\n"));
+                let mut lines: Vec<&str> = text.lines().collect();
+                lines.remove((line - 1) as usize);
+                let text = lines
+                    .into_iter()
+                    .map(|l| format!("{l}\n"))
+                    .collect::<String>();
                 commit(laptop, FILE, &text);
                 run(laptop, &["git", "push", "origin", "feature"]);
                 for store in [Store::Desktop, Store::Colleague] {
                     run(&self.dirs[&store], &["git", "pull", "--ff-only"]);
                 }
                 for t in &mut self.server.borrow_mut().threads {
-                    if t.line == line {
-                        t.outdated = true;
+                    if !t.outdated && !t.file {
+                        if t.line == line {
+                            t.outdated = true;
+                        } else if t.line > line {
+                            t.line -= 1;
+                        }
                     }
                 }
+                for l in self.lines.values_mut() {
+                    if *l > line {
+                        *l -= 1;
+                    }
+                }
+                self.next_line -= 1;
             }
             (
                 Action::EditOnGitHub {
