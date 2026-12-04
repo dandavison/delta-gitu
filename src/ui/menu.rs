@@ -90,6 +90,9 @@ pub(crate) fn layout_menu<'a>(layout: &mut UiTree<'a>, state: &'a State, size: (
         .and_then(|screen| screen.threads.as_ref());
     let has_review = open_threads.is_some();
     let is_pr = open_threads.is_some_and(|t| t.pr().is_some());
+    let has_walkthrough = open_threads
+        .and_then(|t| t.pr())
+        .is_some_and(|pr| !pr.walkthroughs.borrow().is_empty());
     let (review_binds, target_binds): (Vec<_>, Vec<_>) = target_binds
         .into_iter()
         .filter(|keybind| {
@@ -106,6 +109,7 @@ pub(crate) fn layout_menu<'a>(layout: &mut UiTree<'a>, state: &'a State, size: (
         .partition(|keybind| is_review_op(&keybind.op, &item.data));
     let (menu_binds, non_menu_binds): (Vec<_>, Vec<_>) = non_target_binds
         .into_iter()
+        .filter(|keybind| keybind.op != Op::PrToggleWalkthrough || has_walkthrough)
         .chunk_by(|bind| &bind.op)
         .into_iter()
         .map(|(op, binds)| {

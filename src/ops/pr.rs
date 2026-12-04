@@ -144,7 +144,7 @@ impl OpTrait for PrToggleWalkthrough {
             } else {
                 threads.reread_threads()?;
                 if pr.walkthroughs.borrow().is_empty() {
-                    app.display_error("No walkthrough for this review");
+                    app.display_error("No walkthrough for this review; use @/ to ask an agent");
                     return Ok(());
                 }
                 pr.view.set(pr::PrView::Walkthrough);
