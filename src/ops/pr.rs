@@ -1007,8 +1007,14 @@ pub(crate) fn comment_options(
 pub(crate) struct ToggleViewed;
 impl OpTrait for ToggleViewed {
     fn get_action(&self, target: &ItemData) -> Option<Action> {
-        let (diff, file_i) = file_of(target)?;
-        let path = pr::file_path(diff, file_i);
+        let file = match target {
+            ItemData::ReviewThread { thread_id, .. }
+            | ItemData::ReviewComment { thread_id, .. } => FileOf::Thread(thread_id.clone()),
+            _ => {
+                let (diff, file_i) = file_of(target)?;
+                FileOf::Path(pr::file_path(diff, file_i))
+            }
+        };
         Some(Rc::new(move |app, _term| {
             app.take_github_answer(true)?;
             let Some(threads) = app.screen().threads.clone() else {
@@ -1018,6 +1024,16 @@ impl OpTrait for ToggleViewed {
             let Some(pr) = threads.pr() else {
                 app.display_error(NO_REVIEW);
                 return Ok(());
+            };
+            let path = match &file {
+                FileOf::Path(path) => path.clone(),
+                FileOf::Thread(thread_id) => match threads.thread_file(thread_id) {
+                    Some(path) => path,
+                    None => {
+                        app.display_error("This comment is not on a file");
+                        return Ok(());
+                    }
+                },
             };
             let viewed = pr.viewed.borrow().get(&path) != Some(&ViewedState::Viewed);
             pr.backend.set_viewed(&path, viewed)?;
@@ -1041,6 +1057,12 @@ impl OpTrait for ToggleViewed {
     fn display(&self, _state: &State) -> String {
         "Toggle viewed".into()
     }
+}
+
+/// The file `x` ticks: one on screen, or the one a thread under the cursor is on.
+enum FileOf {
+    Path(String),
+    Thread(String),
 }
 
 /// Move a local comment to local-only, which sync never posts, or back to the draft review.

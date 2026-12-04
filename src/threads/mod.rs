@@ -380,6 +380,17 @@ impl OpenThreads {
         }
     }
 
+    /// The file the thread `thread_id` is on, as last read: none for a thread on no file, such as
+    /// one on the whole review.
+    pub fn thread_file(&self, thread_id: &str) -> Option<String> {
+        self.threads
+            .borrow()
+            .iter()
+            .find(|thread| thread.id == thread_id)
+            .filter(|thread| matches!(thread.subject, Subject::Line | Subject::File))
+            .map(|thread| thread.path.clone())
+    }
+
     /// The comment `comment_id` in the thread `thread_id`, as last read.
     pub fn comment(&self, thread_id: &str, comment_id: &str) -> Option<Comment> {
         self.threads
