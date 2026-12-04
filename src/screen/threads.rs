@@ -1230,7 +1230,12 @@ fn thread_rows(
             notes.push("draft".to_owned());
         }
         if comment.local_only && unpushable {
-            notes.push(format!("local-only, unpushable: {}", pr::local::UNPUSHABLE));
+            let reason = if thread.subject == pr::Subject::File || thread.exact_line().is_none() {
+                pr::local::UNPUSHABLE_FILE
+            } else {
+                pr::local::UNPUSHABLE
+            };
+            notes.push(format!("local-only, unpushable: {reason}"));
         } else if comment.local_only {
             notes.push("local-only".to_owned());
         }

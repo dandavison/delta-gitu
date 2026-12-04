@@ -820,22 +820,24 @@ impl LocalBackend {
         Ok(build_anchor(&lines, path, side, line, commit.to_string()))
     }
 
-    /// The ids of `threads` on lines GitHub can't take a comment on (see [`UNPUSHABLE`]).
+    /// The ids of `threads` on lines or files GitHub can't take a comment on (see [`UNPUSHABLE`]
+    /// and [`UNPUSHABLE_FILE`]).
     pub fn unpushable(&self, threads: &[Thread]) -> Res<HashSet<String>> {
         let mut ids = HashSet::new();
         for thread in threads {
-            if let Some(line) = thread.exact_line()
-                && !self.in_diff(&thread.path, line)?
-            {
+            let pushable = match (thread.subject, thread.exact_line()) {
+                (Subject::Line, Some(line)) => self.in_diff(&thread.path, line)?,
+                (Subject::Line, None) | (Subject::File, _) => self.file_in_diff(&thread.path)?,
+                (Subject::Review | Subject::Walkthrough | Subject::PrBody, _) => true,
+            };
+            if !pushable {
                 ids.insert(thread.id.clone());
             }
         }
         Ok(ids)
     }
 
-    /// Whether `line` of the file at `path` is in the PR's diff as GitHub has it, with 3 lines of
-    /// context whatever git's `diff.context`: GitHub takes a comment only on a line in its diff.
-    pub fn in_diff(&self, path: &str, (side, line): (Side, u32)) -> Res<bool> {
+    fn diff_for_path(&self, path: &str) -> Res<git2::Diff<'_>> {
         let error = |e: git2::Error| Error::LocalPr(format!("Couldn't diff the PR: {e}"));
         let tree = |oid| {
             self.repo
@@ -847,10 +849,26 @@ impl LocalBackend {
         let new = tree(self.branch_commit(&self.head)?)?;
         let mut options = git2::DiffOptions::new();
         options.pathspec(path).disable_pathspec_match(true);
-        let diff = self
-            .repo
+        self.repo
             .diff_tree_to_tree(Some(&old), Some(&new), Some(&mut options))
-            .map_err(error)?;
+            .map_err(error)
+    }
+
+    /// Whether the file at `path` is changed in the PR's diff: GitHub takes a file-level comment
+    /// only on a file in the PR's diff.
+    pub fn file_in_diff(&self, path: &str) -> Res<bool> {
+        let diff = self.diff_for_path(path)?;
+        let target = Path::new(path);
+        Ok(diff
+            .deltas()
+            .any(|d| d.new_file().path() == Some(target) || d.old_file().path() == Some(target)))
+    }
+
+    /// Whether `line` of the file at `path` is in the PR's diff as GitHub has it, with 3 lines of
+    /// context whatever git's `diff.context`: GitHub takes a comment only on a line in its diff.
+    pub fn in_diff(&self, path: &str, (side, line): (Side, u32)) -> Res<bool> {
+        let error = |e: git2::Error| Error::LocalPr(format!("Couldn't diff the PR: {e}"));
+        let diff = self.diff_for_path(path)?;
         for delta_i in 0..diff.deltas().len() {
             let Some(patch) = git2::Patch::from_diff(&diff, delta_i).map_err(error)? else {
                 continue;
@@ -1632,13 +1650,22 @@ impl LocalBackend {
                     "Not moved to the draft review: this thread is always local-only".to_owned(),
                 ));
             }
-            if thread.comments.first().is_some_and(|c| c.id == comment_id)
-                && let Some(line) = thread.exact_line()
-                && !self.in_diff(&thread.path, line)?
-            {
-                return Err(Error::LocalPr(format!(
-                    "Not moved to the draft review: {UNPUSHABLE}"
-                )));
+            if thread.comments.first().is_some_and(|c| c.id == comment_id) {
+                match (thread.subject, thread.exact_line()) {
+                    (Subject::Line, Some(line)) if !self.in_diff(&thread.path, line)? => {
+                        return Err(Error::LocalPr(format!(
+                            "Not moved to the draft review: {UNPUSHABLE}"
+                        )));
+                    }
+                    (Subject::Line, None) | (Subject::File, _)
+                        if !self.file_in_diff(&thread.path)? =>
+                    {
+                        return Err(Error::LocalPr(format!(
+                            "Not moved to the draft review: {UNPUSHABLE_FILE}"
+                        )));
+                    }
+                    _ => {}
+                }
             }
         }
         let head = self.branch_commit(&self.head)?.to_string();
@@ -2792,7 +2819,8 @@ impl ThreadsBackend for LocalBackend {
             before: vec![],
             after: vec![],
         };
-        let local = self.local.unwrap_or(false);
+        let unplaceable = self.local.is_none() && !self.file_in_diff(path)?;
+        let local = self.local.unwrap_or(unplaceable);
         self.add_comment(body, local, |threads, comment| {
             threads.push(StoredThread {
                 id: new_id(),
@@ -2804,9 +2832,10 @@ impl ThreadsBackend for LocalBackend {
             });
             true
         })?;
-        Ok(match local {
-            true => ADDED_LOCAL.to_owned(),
-            false => ADDED.to_owned(),
+        Ok(match (unplaceable, local) {
+            (true, _) => format!("{ADDED_LOCAL}: {UNPUSHABLE_FILE}"),
+            (false, true) => ADDED_LOCAL.to_owned(),
+            (false, false) => ADDED.to_owned(),
         })
     }
 
@@ -3463,9 +3492,13 @@ fn answer_markdown(head: &str, base: &str, thread: Option<&str>, to: Option<&str
     )
 }
 
-/// Why a comment can't be posted to GitHub, as GitHub takes a comment only on a line in its diff of
-/// the PR, which has 3 lines of context.
+/// Why a line comment can't be posted to GitHub, as GitHub takes a comment only on a line in its
+/// diff of the PR, which has 3 lines of context.
 pub(crate) const UNPUSHABLE: &str = "comments must be within 3 lines of a change";
+
+/// Why a file comment can't be posted to GitHub, as GitHub takes a file-level comment only on a
+/// file in the PR's diff.
+pub(crate) const UNPUSHABLE_FILE: &str = "file is not in the diff";
 
 /// The commits a local PR's diff is of: its head branch's last commit, whose lines the new side's
 /// are, and where it branched from its base, whose lines the old side's are.

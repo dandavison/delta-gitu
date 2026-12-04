@@ -5,7 +5,7 @@
 use super::{
     Place, Subject,
     github::{GitHub, GitHubBackend, GitHubPr, PrState},
-    local::{LocalBackend, Purpose, UNPUSHABLE},
+    local::{LocalBackend, Purpose, UNPUSHABLE, UNPUSHABLE_FILE},
     remote::{self, Change, Consent},
 };
 use crate::{Res, error::Error};
@@ -20,6 +20,13 @@ pub(crate) struct CreatePr {
     pub body: String,
 }
 
+/// How many draft threads sync made local-only because GitHub can't take them.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct KeptLocal {
+    pub lines: usize,
+    pub files: usize,
+}
+
 /// What [`sync`] did.
 pub(crate) enum Synced {
     /// It posted draft comments into the user's pending review on the PR at `url`, and fetched.
@@ -29,17 +36,17 @@ pub(crate) enum Synced {
         threads: usize,
         replies: usize,
         moved: Moved,
-        /// How many draft threads it made local-only, as GitHub can't take them.
-        kept_local: usize,
+        /// Draft threads it made local-only, as GitHub can't take them.
+        kept_local: KeptLocal,
     },
     /// There were no draft comments to post, so it only fetched from the PR at `url`.
     Fetched {
         url: String,
         state: PrState,
-        kept_local: usize,
+        kept_local: KeptLocal,
     },
     /// It created a draft PR at `url`, with no draft comments to post.
-    Created { url: String, kept_local: usize },
+    Created { url: String, kept_local: KeptLocal },
 }
 
 /// The draft threads sync moved with their lines, as they were written before the PR changed.
@@ -51,12 +58,21 @@ pub(crate) struct Moved {
 }
 
 /// What to say of `kept` draft threads made local-only, as GitHub can't take them.
-fn kept_note(kept: usize) -> String {
-    match kept {
-        0 => String::new(),
-        1 => format!(" 1 thread kept local-only: {UNPUSHABLE}."),
-        n => format!(" {n} threads kept local-only: {UNPUSHABLE}."),
+fn kept_note(kept: KeptLocal) -> String {
+    let total = kept.lines + kept.files;
+    if total == 0 {
+        return String::new();
     }
+    let reason = match (kept.lines > 0, kept.files > 0) {
+        (true, false) => UNPUSHABLE,
+        (false, true) => UNPUSHABLE_FILE,
+        (true, true) => "not in GitHub's diff",
+        (false, false) => unreachable!(),
+    };
+    format!(
+        " {} kept local-only: {reason}.",
+        plural(total, "thread", "threads")
+    )
 }
 
 /// What to say of the PR being `state`: nothing while it is open. Drafts may have been written
@@ -266,7 +282,7 @@ fn post(
     pr: GitHubPr,
     to_post: Vec<super::local::PostComment>,
     moved: Moved,
-    kept_local: usize,
+    kept_local: KeptLocal,
 ) -> Res<Synced> {
     local.record_link(&pr)?;
     // Started only when a comment is to be added to it, as every one may be on GitHub already.
@@ -439,24 +455,29 @@ fn find_added(
     })
 }
 
-/// Make the draft comments of `to_post` whose threads GitHub can't take, as their lines aren't in
-/// its diff of the PR, local-only, and say how many threads they are in. A thread a sync stopped
-/// while starting on GitHub that `pr` has is left to be found there as the rest are posted (see
-/// [`post`]); one `pr` doesn't have, or with no PR, is not on GitHub, and is no longer taken to be
-/// being posted.
+/// Make the draft comments of `to_post` whose threads GitHub can't take, as their lines or files
+/// aren't in its diff of the PR, local-only, and say how many threads they are in. A thread a sync
+/// stopped while starting on GitHub that `pr` has is left to be found there as the rest are posted
+/// (see [`post`]); one `pr` doesn't have, or with no PR, is not on GitHub, and is no longer taken
+/// to be being posted.
 fn keep_unpushable_local(
     local: &LocalBackend,
     github: &dyn GitHub,
     pr: Option<&GitHubPr>,
     to_post: &[super::local::PostComment],
-) -> Res<usize> {
+) -> Res<KeptLocal> {
     let mut threads = HashSet::new();
+    let mut kept = KeptLocal::default();
     let mut added: Option<Vec<Added>> = None;
     for comment in to_post {
-        let Some(Place::Line(side, line)) = comment.starts else {
+        let Some(place) = comment.starts else {
             continue;
         };
-        if local.in_diff(&comment.path, (side, line))? {
+        let pushable = match place {
+            Place::Line(side, line) => local.in_diff(&comment.path, (side, line))?,
+            Place::File => local.file_in_diff(&comment.path)?,
+        };
+        if pushable {
             continue;
         }
         if let (Some(since), Some(pr)) = (comment.posting_since, pr) {
@@ -466,13 +487,18 @@ fn keep_unpushable_local(
             };
             let at = At::Thread {
                 path: comment.path.clone(),
-                place: Place::Line(side, line),
+                place,
             };
             if find_added(added, &at, &comment.body, since).is_some() {
                 continue;
             }
         }
-        threads.insert(comment.thread.clone());
+        if threads.insert(comment.thread.clone()) {
+            match place {
+                Place::Line(..) => kept.lines += 1,
+                Place::File => kept.files += 1,
+            }
+        }
     }
     for comment in to_post.iter().filter(|c| threads.contains(&c.thread)) {
         if comment.posting_since.is_some() {
@@ -480,7 +506,7 @@ fn keep_unpushable_local(
         }
         local.move_comment(&comment.id, true)?;
     }
-    Ok(threads.len())
+    Ok(kept)
 }
 
 fn couldnt_sync(e: Error) -> Error {
