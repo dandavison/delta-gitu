@@ -142,3 +142,86 @@ fn refreshing_a_pr_does_not_wait_for_github() {
     let screen = wait_for(&mut ctx, &mut app, |screen| screen.contains("Third"));
     assert!(!screen.contains("asking GitHub"), "{screen}");
 }
+
+/// Opening a previously-opened PR whose branch and GitHub PR both moved forward does not flash
+/// a stale "local branch has commits that GitHub's PR doesn't" warning while asking GitHub.
+#[test]
+fn stale_out_of_step_warning_is_not_shown_while_asking_github() {
+    let mut ctx = setup_clone!();
+    let github = setup(&ctx);
+    *github.head_from.borrow_mut() = Some(ctx.dir.clone());
+    // Open once so the cached github_pr records the old head_oid.
+    {
+        let mut app = init_app(&mut ctx, &github);
+        ctx.update(&mut app, keys("RR"));
+    }
+
+    // Both the local branch and GitHub's PR advance by one commit.
+    commit(&ctx.dir, "more.txt", "more\n");
+
+    let runs = ctx.dir.parent().unwrap().join("renderer-runs");
+    let mut app = init_async_app(&mut ctx, &github, &runs);
+    *github.held.borrow_mut() = true;
+
+    ctx.update(&mut app, keys("RR"));
+    let screen = wait_for(&mut ctx, &mut app, |screen| {
+        screen.contains("asking GitHub")
+    });
+    assert!(
+        !screen.contains("Your local branch"),
+        "stale out-of-step warning shown while asking GitHub:\n{screen}"
+    );
+
+    *github.held.borrow_mut() = false;
+    let screen = wait_for(&mut ctx, &mut app, |screen| {
+        !screen.contains("asking GitHub")
+    });
+    assert!(
+        !screen.contains("Your local branch"),
+        "{screen}"
+    );
+}
+
+/// When the branch moves externally while a PR screen is open (e.g. after pulling commits that
+/// are already on GitHub's PR), the file watcher refreshes from GitHub instead of leaving a
+/// stale "local branch has commits that GitHub's PR doesn't" warning on screen.
+#[test]
+fn external_branch_update_refreshes_github_instead_of_showing_stale_warning() {
+    let mut ctx = setup_clone!();
+    ctx.config().general.refresh_on_file_change.enabled = true;
+    let github = setup(&ctx);
+    *github.head_from.borrow_mut() = Some(ctx.dir.clone());
+    let runs = ctx.dir.parent().unwrap().join("renderer-runs");
+    let mut app = init_async_app(&mut ctx, &github, &runs);
+
+    ctx.update(&mut app, keys("RR"));
+    wait_for(&mut ctx, &mut app, |screen| {
+        screen.contains("added: added.txt") && !screen.contains("asking GitHub")
+    });
+
+    // Wait for the file watcher thread to start and settle before advancing the branch.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !app
+        .state
+        .file_watcher
+        .as_ref()
+        .is_some_and(|w| w.is_watching())
+    {
+        assert!(Instant::now() < deadline, "the watcher did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    ctx.update(&mut app, vec![Event::FocusGained]);
+
+    // Advance the branch externally (FakeGitHub::head_from sees the new commit too,
+    // matching a pull/reset to commits already pushed to the PR on GitHub).
+    commit(&ctx.dir, "more.txt", "more\n");
+
+    let screen = wait_for(&mut ctx, &mut app, |screen| {
+        screen.contains("added: more.txt") && !screen.contains("asking GitHub")
+    });
+    assert!(
+        !screen.contains("Your local branch"),
+        "stale out-of-step warning remained after external branch update:\n{screen}"
+    );
+}

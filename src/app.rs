@@ -107,7 +107,7 @@ pub(crate) struct State {
     /// rendered again at a new width once it has held for [`RESIZE_RENDER_DELAY`], so that
     /// dragging a window's edge runs the renderer once.
     pub(crate) terminal_width: Option<(u16, Instant)>,
-    file_watcher: Option<FileWatcher>,
+    pub(crate) file_watcher: Option<FileWatcher>,
     inhibit_close_menu: bool,
     pub github: Arc<dyn crate::pr::github::GitHub>,
     /// GitHub being asked for a PR on screen (see [`App::ask_github`]).
