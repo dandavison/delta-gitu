@@ -7,6 +7,7 @@ use crate::{
     screen::SearchDirection,
     term::Term,
 };
+use std::process::Command;
 use std::rc::Rc;
 
 pub(crate) struct Search;
@@ -54,6 +55,32 @@ impl OpTrait for SearchPrevious {
 
     fn display(&self, _state: &State) -> String {
         "Previous match".into()
+    }
+}
+
+pub(crate) struct SearchRepo;
+impl OpTrait for SearchRepo {
+    fn get_action(&self, _target: &ItemData) -> Option<Action> {
+        Some(Rc::new(run_search_repo))
+    }
+
+    fn display(&self, _state: &State) -> String {
+        "Search repo".into()
+    }
+}
+
+fn run_search_repo(app: &mut App, term: &mut Term) -> Res<()> {
+    let rg_cmd = app.state.config.general.diff_renderer.rg_command.clone();
+    let Some((exe, args)) = rg_cmd.split_first() else {
+        return Err(Error::NoRgCommand);
+    };
+    let mut cmd = Command::new(exe);
+    cmd.args(args);
+    match app.run_cmd_interactive(term, cmd) {
+        Ok(()) => Ok(()),
+        // fzf exits 130 on Esc / Ctrl+C; treat cancellation as a normal return.
+        Err(Error::CmdBadExit(_, Some(130), _)) => Ok(()),
+        Err(err) => Err(err),
     }
 }
 

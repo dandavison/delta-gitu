@@ -245,3 +245,53 @@ fn comma_errors_when_rg_command_is_not_configured() {
         "expected missing rg command error on `,`:\n{screen}"
     );
 }
+
+#[test]
+fn comma_runs_rg_command_in_workspace_root() {
+    let mut ctx = setup_clone!();
+    let marker = ctx.dir.join("rg-ran");
+    ctx.config().general.diff_renderer.rg_command = vec![
+        "sh".into(),
+        "-c".into(),
+        format!("pwd > {}", marker.display()),
+    ];
+    let mut app = ctx.init_app();
+    ctx.update(&mut app, keys(","));
+    assert!(marker.exists(), "expected rg_command to run");
+    let ran_in = std::fs::read_to_string(&marker).unwrap();
+    assert_eq!(
+        std::fs::canonicalize(ran_in.trim()).unwrap(),
+        std::fs::canonicalize(&ctx.dir).unwrap()
+    );
+}
+
+#[test]
+fn comma_ignores_fzf_cancel_exit_code_130() {
+    let mut ctx = setup_clone!();
+    ctx.config().general.diff_renderer.rg_command =
+        vec!["sh".into(), "-c".into(), "exit 130".into()];
+    let mut app = ctx.init_app();
+    ctx.update(&mut app, keys(","));
+    let screen = ctx.redact_buffer();
+    assert!(
+        !screen.contains("! "),
+        "exit 130 should not display an error:\n{screen}"
+    );
+}
+
+#[test]
+fn comma_shows_error_on_rg_command_failure() {
+    let mut ctx = setup_clone!();
+    ctx.config().general.diff_renderer.rg_command = vec![
+        "sh".into(),
+        "-c".into(),
+        "echo 'fzf not found' >&2; exit 2".into(),
+    ];
+    let mut app = ctx.init_app();
+    ctx.update(&mut app, keys(","));
+    let screen = ctx.redact_buffer();
+    assert!(
+        screen.contains("fzf not found"),
+        "expected stderr error to surface on screen:\n{screen}"
+    );
+}
