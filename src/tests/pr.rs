@@ -2060,6 +2060,28 @@ fn i_on_a_boxed_thread_writes_the_reply_in_the_threads_box() {
     assert!(after[3].contains('└'), "{screen}");
 }
 
+/// The comment box's right side stays in line as the text fills a row, with the cursor at the
+/// row's end.
+#[test]
+fn the_comment_boxs_right_side_stays_in_line_as_a_row_fills() {
+    let (mut ctx, mut app) = with_decoration_app(setup_clone!(), "box", false);
+    ctx.update(&mut app, keys("/Because<enter>i"));
+    let right_side = line_before(&ctx, "alice").chars().position(|c| c == '┐');
+
+    for _ in 0..80 {
+        ctx.update(&mut app, keys("x"));
+        let screen = ctx.redact_buffer();
+        for line in screen.lines().filter(|line| line.contains('│')) {
+            let column = line
+                .chars()
+                .collect::<Vec<_>>()
+                .iter()
+                .rposition(|&c| c == '│');
+            assert_eq!(column, right_side, "{screen}");
+        }
+    }
+}
+
 /// A comment is edited in its place in the thread's box.
 #[test]
 fn e_on_my_comment_edits_it_in_its_place_in_the_threads_box() {
