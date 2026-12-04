@@ -225,3 +225,70 @@ fn external_branch_update_refreshes_github_instead_of_showing_stale_warning() {
         "stale out-of-step warning remained after external branch update:\n{screen}"
     );
 }
+
+/// When GitHub's PR is on a commit missing from the local repository (while `origin/<branch>`
+/// still points at the old local `HEAD`), refreshing does not loop asking GitHub again on
+/// file-watcher updates.
+#[test]
+fn missing_github_commit_does_not_loop_asking_github() {
+    let mut ctx = setup_clone!();
+    ctx.config().general.refresh_on_file_change.enabled = true;
+    let github = setup(&ctx);
+    // Point origin/feature at the current HEAD, as when the user hasn't fetched yet.
+    run(&ctx.dir, &["git", "push", "origin", "feature"]);
+    let runs = ctx.dir.parent().unwrap().join("renderer-runs");
+    let mut app = init_async_app(&mut ctx, &github, &runs);
+
+    ctx.update(&mut app, keys("RR"));
+    wait_for(&mut ctx, &mut app, |screen| {
+        screen.contains("added: added.txt") && !screen.contains("asking GitHub")
+    });
+
+    // Wait for the file watcher thread to start and settle.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !app
+        .state
+        .file_watcher
+        .as_ref()
+        .is_some_and(|w| w.is_watching())
+    {
+        assert!(Instant::now() < deadline, "the watcher did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    ctx.update(&mut app, vec![Event::FocusGained]);
+
+    // GitHub's PR advances to a commit the local repository doesn't have yet, with a thread.
+    let missing = "e4507f8000000000000000000000000000000000".to_owned();
+    github
+        .stale_heads
+        .borrow_mut()
+        .extend(std::iter::repeat_n(missing, 10));
+    *github.threads.borrow_mut() = vec![thread(
+        "t1",
+        Some((Side::New, 2)),
+        false,
+        &[("alice", "On new commit")],
+    )];
+
+    let asked_before = github.asked_for.borrow().len();
+    ctx.update(&mut app, keys("gr"));
+    wait_for(&mut ctx, &mut app, |screen| {
+        screen.contains("not in the repository") && !screen.contains("asking GitHub")
+    });
+
+    // Keep pumping events so the file watcher has plenty of time to fire again if it loops.
+    let until = Instant::now() + Duration::from_millis(1000);
+    while Instant::now() < until {
+        ctx.update(&mut app, vec![Event::FocusGained]);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let asked_after = github.asked_for.borrow().len();
+    assert_eq!(
+        asked_after - asked_before,
+        1,
+        "expected a single GitHub refresh, got {}",
+        asked_after - asked_before
+    );
+}
