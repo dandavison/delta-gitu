@@ -6,6 +6,13 @@ use std::path::Path;
 const OLD: &str = include_str!("fixtures/difftastic/match/old.rs");
 const NEW: &str = include_str!("fixtures/difftastic/match/new.rs");
 
+/// A path formatted for MSYS2 `sh` on Windows as well as Unix: without the `\\?\` prefix
+/// `fs::canonicalize` adds on Windows, and with forward slashes.
+fn sh_path(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/")
+}
+
 /// difftastic as the tests run it: whatever it is asked, it prints the output real difftastic
 /// printed for the fixture `name`.
 fn recorded_difftastic(name: &str) -> Vec<String> {
@@ -13,7 +20,7 @@ fn recorded_difftastic(name: &str) -> Vec<String> {
         .join("src/tests/fixtures/difftastic")
         .join(name)
         .join("difft.json");
-    ["sh", "-c", &format!("cat '{}'", json.display()), "difft"]
+    ["sh", "-c", &format!("cat '{}'", sh_path(&json)), "difft"]
         .map(String::from)
         .to_vec()
 }
@@ -222,9 +229,9 @@ fn slow_logging_difftastic(fixture: &str, log: &Path, delay_secs: &str) -> Vec<S
         "sh",
         "-c",
         &format!(
-            "{sleep}basename \"$2\" >> '{}' && cat '{}'",
-            log.display(),
-            json.display()
+            "{sleep}basename \"$(printf '%s' \"$2\" | tr '\\\\' '/')\" >> '{}' && cat '{}'",
+            sh_path(log),
+            sh_path(&json)
         ),
         "difft",
     ]
