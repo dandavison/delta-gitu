@@ -21,6 +21,10 @@ bump-version:
 	cargo build --release && \
 	git commit -m "v$$next" Cargo.toml Cargo.lock
 
+# Runs the Publish workflow on GitHub: CI, then publishing main to crates.io.
+publish:
+	gh workflow run publish.yml --ref main
+
 DELTA ?= /Users/dan/worktrees/delta/gitu/delta
 EVERY ?= 1
 

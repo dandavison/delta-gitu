@@ -1,0 +1,50 @@
+[38;2;51;51;51mname: Publish[0m
+
+[38;2;51;51;51m# Run by hand (`gh workflow run publish.yml`): checks that Cargo.toml's version is not on crates.io,[0m
+[38;2;51;51;51m# runs CI, then publishes the crate. Publishing uses crates.io's trusted publishing, which needs[0m
+[38;2;51;51;51m# this repository and workflow added under the crate's Trusted Publishing settings on crates.io.[0m
+[38;2;51;51;51mon:[0m
+[38;2;51;51;51m  workflow_dispatch:[0m
+
+[38;2;51;51;51mpermissions:[0m
+[38;2;51;51;51m  contents: read[0m
+
+[38;2;51;51;51mjobs:[0m
+[38;2;51;51;51m  check-version:[0m
+[38;2;51;51;51m    runs-on: ubuntu-latest[0m
+[38;2;51;51;51m    steps:[0m
+[38;2;51;51;51m    - uses: actions/checkout@v6[0m
+[38;2;51;51;51m    - name: Require main[0m
+[38;2;51;51;51m      if: github.ref != 'refs/heads/main'[0m
+[38;2;51;51;51m      run: |[0m
+[38;2;51;51;51m        echo "Publish from main, not ${{ github.ref }}." >&2[0m
+[38;2;51;51;51m        exit 1[0m
+[38;2;51;51;51m    - name: Require an unpublished version[0m
+[38;2;51;51;51m      run: |[0m
+[38;2;51;51;51m        name=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].name')[0m
+[38;2;51;51;51m        version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')[0m
+[38;2;51;51;51m        status=$(curl -s -o /dev/null -w '%{http_code}' -A 'delta-gitu publish workflow (github.com/dandavison/delta-gitu)' \[0m
+[38;2;51;51;51m          "https://crates.io/api/v1/crates/$name/$version")[0m
+[38;2;51;51;51m        case $status in[0m
+[38;2;51;51;51m          404) echo "$name $version is not on crates.io." ;;[0m
+[38;2;51;51;51m          200) echo "$name $version is already on crates.io: run \`make bump-version\`." >&2; exit 1 ;;[0m
+[38;2;51;51;51m          *) echo "crates.io answered $status for $name $version." >&2; exit 1 ;;[0m
+[38;2;51;51;51m        esac[0m
+
+[38;2;51;51;51m  ci:[0m
+[38;2;51;51;51m    needs: check-version[0m
+[38;2;51;51;51m    uses: ./.github/workflows/ci.yml[0m
+
+[38;2;51;51;51m  publish:[0m
+[38;2;51;51;51m    needs: ci[0m
+[38;2;51;51;51m    runs-on: ubuntu-latest[0m
+[38;2;51;51;51m    permissions:[0m
+[38;2;51;51;51m      contents: read[0m
+[38;2;51;51;51m      id-token: write[0m
+[38;2;51;51;51m    steps:[0m
+[38;2;51;51;51m    - uses: actions/checkout@v6[0m
+[38;2;51;51;51m    - uses: rust-lang/crates-io-auth-action@v1[0m
+[38;2;51;51;51m      id: auth[0m
+[38;2;51;51;51m    - run: cargo publish --locked[0m
+[38;2;51;51;51m      env:[0m
+[38;2;51;51;51m        CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}[0m
