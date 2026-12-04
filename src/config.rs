@@ -307,6 +307,11 @@ pub struct DiffRendererConfig {
     /// (<https://github.com/stefanhaller/diff-line-metadata-spec/blob/main/diff-line-metadata-osc-1717.md>).
     #[serde(skip)]
     pub command: Vec<String>,
+    /// Command for rendering a whole file directly (e.g. `[delta, "--paging=never", "cat"]`),
+    /// set by `delta tui`. Receives `--file-name <display-path> <disk-path>` and emits
+    /// ANSI-colored output carrying OSC 1717 V1 metadata without synthetic `@@` hunk headers.
+    #[serde(skip)]
+    pub cat_command: Vec<String>,
     /// Named renderer features offered by `renderer_features`, to turn on and
     /// off while viewing a diff.
     #[serde(default)]

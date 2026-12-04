@@ -1132,3 +1132,57 @@ fn editing_anchored_line_keeps_thread_in_place_with_anchor_changed_annotation() 
     let screen = super::pr::screen_text(&ctx);
     assert!(screen.contains("outdated"), "{screen}");
 }
+
+#[cfg(unix)]
+#[test]
+fn file_view_uses_cat_command_directly_instead_of_synthetic_diff() {
+    let mut ctx = setup_clone!();
+    fs::write(ctx.dir.join("code.rs"), "let a = 1;\nlet b = 2;\n").unwrap();
+
+    // A fake `delta cat` that emits OSC 1717 V1 `f` + `c` records (no `h` hunk header)
+    // and marks each line with `CAT:` so we can verify `cat_command` rendered the file.
+    let script = ctx.dir.join("fake-cat.sh");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+if [ "$1" != "--file-name" ]; then
+    echo "expected --file-name, got $1" >&2
+    exit 1
+fi
+name="$2"
+path="$3"
+printf '\033]1717;1\033\\\n'
+printf '\033]1717;1;f;;;%s\033\\CAT_HEADER %s\n' "$name" "$name"
+n=1
+while IFS= read -r line; do
+    printf '\033]1717;1;c;%d;;%s\033\\CAT:%s\n' "$n" "$name" "$line"
+    n=$((n + 1))
+done < "$path"
+"#,
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    ctx.config().general.diff_renderer.cat_command = vec![script.to_string_lossy().into_owned()];
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(&mut app, keys(".code.rs<enter>"));
+    let screen = ctx.redact_buffer();
+    assert!(
+        screen.contains("CAT_HEADER code.rs"),
+        "expected file view to render via cat_command:\n{screen}"
+    );
+    assert!(
+        screen.contains("CAT:let a = 1;"),
+        "expected content rendered via cat_command:\n{screen}"
+    );
+
+    // Commenting on a line rendered by cat_command still works.
+    ctx.update(&mut app, keys("/CAT:let b<enter>ion cat line<enter>"));
+    let with_comment = ctx.redact_buffer();
+    assert!(
+        with_comment.contains("on cat line"),
+        "expected workspace comment under cat-rendered line:\n{with_comment}"
+    );
+}
