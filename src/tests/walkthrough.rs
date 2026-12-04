@@ -1043,3 +1043,56 @@ fn updating_walkthrough_preserves_chapter_id_and_walkthrough_comments() {
         "comment should remain anchored under step 1, not orphaned above Chapter 1:\n{screen}"
     );
 }
+
+#[test]
+fn review_menu_hides_walkthrough_when_none_exists() {
+    let mut ctx = setup_clone!();
+    local_pr::setup(&mut ctx);
+
+    let mut app = local_pr::init_app(&mut ctx);
+
+    // Outside a review, the R menu should not list `walkthrough`.
+    ctx.update(&mut app, keys("R"));
+    let status_menu = ctx.redact_buffer();
+    assert!(
+        !status_menu.contains("walkthrough"),
+        "R menu outside a review should hide walkthrough:\n{status_menu}"
+    );
+    ctx.update(&mut app, keys("q"));
+
+    // Inside a review with no walkthrough, the R menu hides `walkthrough` and pressing `w`
+    // tells the user how to ask an agent for one.
+    ctx.update(&mut app, keys("RR"));
+    ctx.update(&mut app, keys("R"));
+    let review_menu_without = ctx.redact_buffer();
+    assert!(
+        !review_menu_without.contains("walkthrough"),
+        "R menu without a walkthrough should hide walkthrough:\n{review_menu_without}"
+    );
+    ctx.update(&mut app, keys("w"));
+    let error = ctx.redact_buffer();
+    assert!(
+        error.contains("No walkthrough for this review; use @/ to ask an agent"),
+        "expected hint to use @/ when pressing R w with no walkthrough:\n{error}"
+    );
+
+    // Once a walkthrough exists, the R menu lists `walkthrough`.
+    let manifest = r#"{
+        "summary": "Overview.",
+        "steps": [
+            {
+                "title": "Changes",
+                "comment": "All changes.",
+                "spans": [{ "path": "added.txt" }, { "path": "lines.txt" }]
+            }
+        ]
+    }"#;
+    review_cli(&ctx.dir, &["walkthrough", "set"], manifest).unwrap();
+    ctx.update(&mut app, keys("gr"));
+    ctx.update(&mut app, keys("R"));
+    let review_menu_with = ctx.redact_buffer();
+    assert!(
+        review_menu_with.contains("walkthrough"),
+        "R menu should show walkthrough once one exists:\n{review_menu_with}"
+    );
+}
