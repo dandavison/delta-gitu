@@ -233,3 +233,15 @@ fn a_context_line_is_marked() {
 
     assert_eq!(vec!["two"], ctx.highlighted());
 }
+
+#[test]
+fn comma_errors_when_rg_command_is_not_configured() {
+    let mut ctx = setup_clone!();
+    let mut app = ctx.init_app();
+    ctx.update(&mut app, keys(","));
+    let screen = ctx.redact_buffer();
+    assert!(
+        screen.contains("No rg command configured"),
+        "expected missing rg command error on `,`:\n{screen}"
+    );
+}
