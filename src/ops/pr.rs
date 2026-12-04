@@ -437,6 +437,11 @@ fn show_threads(app: &mut App, term: &mut Term) -> Res<()> {
         Box::new(move |params| {
             let config = &params.config;
             let options = comment_options(&view_threads, config, &config_dir, &params.features);
+            let markdown_command = if params.markdown {
+                config.general.markdown_renderer.command.as_slice()
+            } else {
+                &[]
+            };
             Ok(screen::threads::thread_view(
                 &view_threads,
                 repo.as_deref(),
@@ -444,7 +449,7 @@ fn show_threads(app: &mut App, term: &mut Term) -> Res<()> {
                 &options,
                 Style::from(&config.style.pr_summary),
                 &view_pattern.borrow(),
-                &config.general.markdown_renderer.command,
+                markdown_command,
             ))
         }),
     )?;
@@ -557,6 +562,11 @@ fn show_pr_at(
             };
             let error_style = Style::from(&config.style.error_msg);
             let summary_style = Style::from(&config.style.pr_summary);
+            let markdown_command = if params.markdown {
+                config.general.markdown_renderer.command.as_slice()
+            } else {
+                &[]
+            };
             screen::threads::with_threads(
                 items,
                 &threads_pr,
@@ -564,7 +574,7 @@ fn show_pr_at(
                 &options,
                 summary_style,
                 error_style,
-                &config.general.markdown_renderer.command,
+                markdown_command,
             )
         }),
     )?;
@@ -665,6 +675,11 @@ pub(crate) fn workspace_decorator(
         };
         let error_style = Style::from(&config.style.error_msg);
         let summary_style = Style::from(&config.style.pr_summary);
+        let markdown_command = if params.markdown {
+            config.general.markdown_renderer.command.as_slice()
+        } else {
+            &[]
+        };
         screen::threads::with_threads(
             items,
             &threads,
@@ -672,7 +687,7 @@ pub(crate) fn workspace_decorator(
             &options,
             summary_style,
             error_style,
-            &config.general.markdown_renderer.command,
+            markdown_command,
         )
     })
 }

@@ -3799,6 +3799,8 @@ fn pr_body_and_comments_render_through_markdown_renderer_when_configured() {
         &[("alice", "# Note\nLooks good.")],
     )];
     ctx.config().general.markdown_renderer.command = fake_comment_markdown_renderer(None);
+    ctx.config().general.diff_renderer.enabled_features =
+        crate::config::EnabledFeatures::new(|_| vec!["render-markdown".to_owned()]);
     let mut app = init_app(&mut ctx, &github);
 
     ctx.update(&mut app, keys("RR"));
@@ -3833,6 +3835,8 @@ fn markdown_rendering_of_pr_body_and_comments_is_cached_across_redecorates() {
     let log_file = ctx.dir.join("mdcat-calls.log");
     ctx.config().general.markdown_renderer.command =
         fake_comment_markdown_renderer(Some(&log_file));
+    ctx.config().general.diff_renderer.enabled_features =
+        crate::config::EnabledFeatures::new(|_| vec!["render-markdown".to_owned()]);
     let mut app = init_app(&mut ctx, &github);
 
     ctx.update(&mut app, keys("RR"));
@@ -3863,6 +3867,8 @@ fn failing_markdown_renderer_shows_error_and_falls_back_to_plain_text() {
     *github.title.borrow_mut() = Some("Fix caching bug".to_owned());
     *github.body.borrow_mut() = Some("# Summary\nBody text.".to_owned());
     ctx.config().general.markdown_renderer.command = vec!["no-such-mdcat".to_owned()];
+    ctx.config().general.diff_renderer.enabled_features =
+        crate::config::EnabledFeatures::new(|_| vec!["render-markdown".to_owned()]);
     let mut app = init_app(&mut ctx, &github);
 
     ctx.update(&mut app, keys("RR"));
