@@ -83,6 +83,8 @@ pub struct GeneralConfig {
     /// Whether the branch section is 'Branch: {name}' over a line placing it
     /// relative to its upstream, or the branch name alone.
     pub verbose_branch_status: bool,
+    /// Briefly flash `<feature>: on` or `<feature>: off` when toggling a feature via hotkey.
+    pub flash_feature_toggle: bool,
     /// Globs whose files are dropped from a paged view, as if the patch never
     /// had them. Generated code and fixtures recur, so hiding them is worth
     /// saying once rather than per session.

@@ -836,7 +836,7 @@ fn toggle_feature_with(app: &mut App, feature: &str, flash: bool) -> Res<()> {
         is_enabled_by_config(feature, &enabled),
     );
     app.rerender_screens()?;
-    if flash {
+    if flash && app.state.config.general.flash_feature_toggle {
         let state = if is_enabled(&app.state, feature, &enabled) {
             "on"
         } else {

@@ -827,8 +827,8 @@ fn feature_toggle_hotkey_flashes_status_and_clears() {
 /// `flash-feature-toggle = false` disables the transient flash on feature toggle hotkeys.
 #[test]
 fn feature_toggle_flash_can_be_disabled() {
-    let mut ctx = setup_clone!();
-    *ctx.config() = crate::config::configured("", "[delta]\n\tflash-feature-toggle = false\n");
+    let mut ctx =
+        super::delta_config::with_delta_config(setup_clone!(), "\tflash-feature-toggle = false\n");
     let mut app = ctx.init_app();
 
     ctx.update(&mut app, keys("S"));
