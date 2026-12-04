@@ -107,6 +107,8 @@ pub(crate) struct PrState {
     pub summary: RefCell<Option<local::PrSummary>>,
     /// Whether GitHub is being asked for the PR, whose answer is drawn when it arrives.
     pub asking: std::cell::Cell<bool>,
+    /// Whether the local branch's commit matched its remote tracking ref when last checked.
+    pub pushed: std::cell::Cell<bool>,
     /// For a local PR, the commits its diff on screen is of, as last read, which its threads are
     /// placed in; none once the diff's range is changed with `:`, as it is then not the PR's.
     pub version: std::cell::Cell<Option<local::Version>>,
@@ -170,6 +172,11 @@ impl PrState {
         } else {
             PrView::Full
         };
+        let pushed = backend
+            .as_local()
+            .and_then(|local| local.pushed().ok())
+            .flatten()
+            .is_some();
         Ok(Self {
             unpushable: RefCell::new(unpushable(backend.as_ref(), threads)?),
             viewed: RefCell::new(backend.viewed()?),
@@ -179,6 +186,7 @@ impl PrState {
             out_of_step: RefCell::new(out_of_step(backend.as_ref())?),
             summary: RefCell::new(backend.summary()?),
             asking: std::cell::Cell::new(false),
+            pushed: std::cell::Cell::new(pushed),
             view: std::cell::Cell::new(initial_view),
             walkthroughs: RefCell::new(walkthroughs),
             backend,

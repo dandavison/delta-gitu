@@ -570,12 +570,11 @@ impl App {
                     let new_version = threads.pr().and_then(|pr| pr.version.get());
                     if local.linked_pr().is_some()
                         && let Some(pr) = threads.pr()
-                        && !pr.asking.get()
                     {
                         let version_changed = new_version != old_version;
-                        let pushed_out_of_step =
-                            pr.out_of_step.borrow().is_some() && local.pushed()?.is_some();
-                        if version_changed || pushed_out_of_step {
+                        let now_pushed = local.pushed()?.is_some();
+                        let newly_pushed = now_pushed && !pr.pushed.replace(now_pushed);
+                        if !pr.asking.get() && (version_changed || newly_pushed) {
                             to_ask = Some(Rc::clone(threads));
                         }
                     }
