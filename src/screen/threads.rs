@@ -24,7 +24,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 /// header until the line is. Comments are wrapped to the width of the panel
 /// of the side their line is on (see [`Layout`]).
 struct MarkdownContext<'a> {
-    renderer: Option<&'a crate::config::MarkdownRenderer>,
+    renderer: &'a crate::config::MarkdownRenderer,
     cache: &'a std::cell::RefCell<crate::threads::MarkdownCache>,
     errors: Vec<String>,
 }
@@ -36,8 +36,8 @@ impl MarkdownContext<'_> {
         width: usize,
         file_name: &str,
     ) -> Option<Vec<crate::diff_renderer::ParsedLine>> {
-        let renderer = self.renderer.filter(|r| r.is_set())?;
-        if text.trim().is_empty() {
+        let renderer = self.renderer;
+        if !renderer.is_set() || text.trim().is_empty() {
             return None;
         }
         let key = (hash((renderer.features(), text)), width);
@@ -107,7 +107,7 @@ pub(crate) fn with_threads(
     options: &CommentOptions,
     summary_style: Style,
     error_style: Style,
-    markdown_renderer: Option<&crate::config::MarkdownRenderer>,
+    markdown_renderer: &crate::config::MarkdownRenderer,
 ) -> Vec<Item> {
     let mut md = MarkdownContext {
         renderer: markdown_renderer,
@@ -1322,7 +1322,7 @@ pub(crate) fn thread_view(
     options: &CommentOptions,
     heading: Style,
     pattern: &str,
-    markdown_renderer: Option<&crate::config::MarkdownRenderer>,
+    markdown_renderer: &crate::config::MarkdownRenderer,
 ) -> Vec<Item> {
     let mut md = MarkdownContext {
         renderer: markdown_renderer,
