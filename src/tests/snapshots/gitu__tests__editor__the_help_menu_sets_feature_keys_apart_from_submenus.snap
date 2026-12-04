@@ -8,10 +8,10 @@ expression: ctx.redact_buffer()
  &                Files                   pagedown/space   Scroll page down   A Cherry-pick    right Unfold                                           |
  +                Wider context           pageup/backspace Scroll page up     b Branch         tab   Fold                                             |
  -                Narrower context        q/esc            Quit/Close         c Commit                                                                |
- .                Open a file             shift+down       Select down        f Fetch                                                                 |
- /                Search                  shift+tab        Fold all           F Pull                                                                  |
- :                Edit git command        shift+up         Select up          l Log                                                                   |
- ?                Key bindings            T                Themes             m Merge                                                                 |
+ .                Open a file             shift+down       Select down        f Fetch          Comment editor                                         |
+ /                Search                  shift+tab        Fold all           F Pull           enter/ctrl+s       Save comment                        |
+ :                Edit git command        shift+up         Select up          l Log            shift+enter/ctrl+j Insert newline                      |
+ ?                Key bindings            T                Themes             m Merge          esc                Close / discard                     |
  alt+h/alt+left   Parent section          U                Diff context       M Remote                                                                |
  alt+j/alt+down   Next section            Y                Show Refs          P Push                                                                  |
  alt+k/alt+up     Prev section                                                r Rebase                                                                |
@@ -32,4 +32,4 @@ expression: ctx.redact_buffer()
  left             Back                                                                                                                                |
  n                Next match                                                                                                                          |
  N                Previous match                                                                                                                      |
-styles_hash: ad8597708d8d91c9
+styles_hash: 5f3c323b84de799d
