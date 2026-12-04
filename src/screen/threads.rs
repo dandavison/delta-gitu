@@ -1638,7 +1638,9 @@ fn editor_body(
     options: &CommentOptions,
 ) -> Vec<Item> {
     let width = frame.text_width;
-    editor.width = width;
+    // The text wraps a column short of the box, so that the cursor, drawn after the end of a full
+    // row, stays inside it.
+    editor.width = width.saturating_sub(1);
     let text = options.editor_text;
     let padded = |mut row: Row| -> Row {
         let used: usize = row.iter().map(|(span, _)| span.width()).sum();
@@ -1674,13 +1676,13 @@ fn editor_body(
     ];
 
     let chars: Vec<char> = editor.text.value().chars().collect();
-    let (cursor_row, cursor_column) = editor.text.cursor_at(width);
+    let (cursor_row, cursor_column) = editor.text.cursor_at(editor.width);
     let cursor_style = text.patch(Style {
         add_modifier: Modifier::REVERSED,
         ..Style::new()
     });
     let mut rows = vec![(EDITOR_HEADER, padded(header))];
-    for (row_i, range) in editor.text.rows(width).into_iter().enumerate() {
+    for (row_i, range) in editor.text.rows(editor.width).into_iter().enumerate() {
         let row: String = chars[range].iter().collect();
         if row_i != cursor_row {
             rows.push((row_i, padded(vec![(row, text)])));
