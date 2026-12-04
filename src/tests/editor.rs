@@ -803,3 +803,23 @@ fn plus_and_minus_say_how_the_context_changes() {
     let screen = ctx.redact_buffer();
     assert!(screen.contains("Widening context: 2 -> 4"), "{screen}");
 }
+
+/// Feature toggle hotkeys flash `<feature>: on` or `<feature>: off` briefly and then clear.
+#[test]
+fn feature_toggle_hotkey_flashes_status_and_clears() {
+    let mut ctx = setup_clone!();
+    let mut app = ctx.init_app();
+
+    ctx.update(&mut app, keys("S"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("side-by-side: on"), "{screen}");
+
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    app.update(&mut ctx.term, None).unwrap();
+    let screen = ctx.redact_buffer();
+    assert!(!screen.contains("side-by-side: on"), "{screen}");
+
+    ctx.update(&mut app, keys("S"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("side-by-side: off"), "{screen}");
+}
