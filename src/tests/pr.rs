@@ -3870,3 +3870,42 @@ fn failing_markdown_renderer_shows_error_and_falls_back_to_plain_text() {
     assert!(screen.contains("no-such-mdcat"), "{screen}");
     assert!(screen.contains("Body text."), "{screen}");
 }
+
+/// Toggling `render-markdown` (`#`) reactively turns markdown rendering on and off for the PR
+/// body and comment bodies.
+#[test]
+fn render_markdown_toggle_controls_pr_body_and_comment_markdown() {
+    let mut ctx = setup_clone!();
+    let github = setup(&ctx);
+    *github.title.borrow_mut() = Some("Fix caching bug".to_owned());
+    *github.body.borrow_mut() = Some("# Summary\n\nFixes the bug.".to_owned());
+    *github.threads.borrow_mut() = vec![thread(
+        "t1",
+        Some((Side::New, 2)),
+        false,
+        &[("alice", "# Note\nLooks good.")],
+    )];
+    ctx.config().general.markdown_renderer.command = fake_comment_markdown_renderer(None);
+    let mut app = init_app(&mut ctx, &github);
+
+    // Off by default: raw markdown is shown.
+    ctx.update(&mut app, keys("RR"));
+    let off = screen_text(&ctx);
+    assert!(off.contains("# Summary"), "{off}");
+    assert!(off.contains("# Note"), "{off}");
+    assert!(!off.contains("═════"), "{off}");
+
+    // Press `#` to enable `render-markdown`: rendered markdown appears.
+    ctx.update(&mut app, keys("#"));
+    let on = screen_text(&ctx);
+    assert!(on.contains("═════"), "{on}");
+    assert!(!on.contains("# Summary"), "{on}");
+    assert!(!on.contains("# Note"), "{on}");
+
+    // Press `#` again to disable `render-markdown`: raw markdown returns.
+    ctx.update(&mut app, keys("#"));
+    let off_again = screen_text(&ctx);
+    assert!(off_again.contains("# Summary"), "{off_again}");
+    assert!(off_again.contains("# Note"), "{off_again}");
+    assert!(!off_again.contains("═════"), "{off_again}");
+}
