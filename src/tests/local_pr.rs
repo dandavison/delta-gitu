@@ -36,7 +36,7 @@ fn init_app_at(ctx: &mut TestContext, dir: std::path::PathBuf) -> crate::app::Ap
 }
 
 /// The line of the screen that shows `text`.
-fn line_with(ctx: &TestContext, text: &str) -> String {
+pub(super) fn line_with(ctx: &TestContext, text: &str) -> String {
     let screen = ctx.redact_buffer();
     screen
         .lines()

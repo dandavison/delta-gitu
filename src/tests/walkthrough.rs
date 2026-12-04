@@ -692,6 +692,24 @@ fn rr_on_a_commit_row_reviews_that_commit_only() {
     assert!(!prev_screen.contains("added.txt"), "{prev_screen}");
 }
 
+/// The summary row of a review opened with `R R` on a commit row says which commit it shows, not
+/// how many commits the branch has.
+#[test]
+fn rr_on_a_commit_row_says_which_commit_is_reviewed() {
+    let mut ctx = setup_clone!();
+    local_pr::setup(&mut ctx);
+    let mut app = local_pr::init_app(&mut ctx);
+    let head = run(&ctx.dir, &["git", "rev-parse", "--short=7", "HEAD"]);
+
+    ctx.update(&mut app, keys("ll/add added.txt<enter>RR"));
+    let summary = local_pr::line_with(&ctx, "Review into main");
+    assert!(
+        summary.contains(&format!("Review into main · commit {}", head.trim())),
+        "{summary}"
+    );
+    assert!(!summary.contains("2 commits"), "{summary}");
+}
+
 /// `b b` with `#<number>` checks out that GitHub PR's branch without auto-opening a review.
 #[test]
 fn bb_with_pr_number_checks_out_github_pr() {
