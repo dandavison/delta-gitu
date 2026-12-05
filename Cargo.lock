@@ -427,7 +427,7 @@ dependencies = [
 
 [[package]]
 name = "delta-gitu"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "anstyle-parse",
  "arboard",
