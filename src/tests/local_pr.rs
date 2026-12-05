@@ -1156,6 +1156,48 @@ fn the_command_to_push_a_branch_names_its_push_remote() {
     assert!(error.contains("git push -u fork feature"), "{error}");
 }
 
+/// `feature`'s local PR, with GitHub having its PR at the branch's commit.
+fn local_backend(ctx: &TestContext) -> crate::pr::local::LocalBackend {
+    let repo = std::rc::Rc::new(git2::Repository::open(&ctx.dir).unwrap());
+    crate::pr::local::LocalBackend::new(repo, github_at_head(ctx), None, None).unwrap()
+}
+
+/// A branch whose push remote is a URL that no remote has, as `gh pr checkout` sets for a PR
+/// from a fork, has no remote-tracking branch, so whether it is pushed is not known.
+#[test]
+fn a_branch_whose_push_remote_is_a_url_of_no_remote_is_not_known_to_be_pushed() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    let url = "git@github.com:someone/fork.git";
+    run(&ctx.dir, &["git", "config", "branch.feature.remote", url]);
+    run(
+        &ctx.dir,
+        &["git", "config", "branch.feature.pushRemote", url],
+    );
+
+    assert_eq!(local_backend(&ctx).pushed().unwrap(), None);
+}
+
+/// A branch whose push remote is the URL of a remote is pushed when that remote's branch is at
+/// its commit.
+#[test]
+fn a_branch_whose_push_remote_is_a_url_of_a_remote_is_pushed_to_that_remote() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    run(&ctx.dir, &["git", "push", "origin", "feature"]);
+    let url = run(&ctx.dir, &["git", "remote", "get-url", "origin"]);
+    run(
+        &ctx.dir,
+        &["git", "config", "branch.feature.pushRemote", url.trim()],
+    );
+    let head = run(&ctx.dir, &["git", "rev-parse", "feature"]);
+
+    assert_eq!(
+        local_backend(&ctx).pushed().unwrap(),
+        Some(head.trim().to_owned())
+    );
+}
+
 /// `O s` says how to push a branch that is not on GitHub before asking whether to create a PR.
 #[test]
 fn os_on_a_branch_not_on_github_says_to_push_it_without_asking() {

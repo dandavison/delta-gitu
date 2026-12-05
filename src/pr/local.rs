@@ -378,12 +378,39 @@ impl LocalBackend {
 
     /// The commit GitHub is to have the PR at before [`ask`] stops waiting for it, after a push:
     /// the branch's commit, if the push put it on the remote's branch. A push of another branch,
-    /// or one the remote refused, isn't waited for.
+    /// or one the remote refused, isn't waited for. Nor is a push to a URL that no remote has, as
+    /// `gh pr checkout` sets for a PR from a fork, since git keeps no remote-tracking branch for
+    /// it.
     pub fn pushed(&self) -> Res<Option<String>> {
         let head = self.head_commit()?;
-        let remote_branch = format!("refs/remotes/{}/{}", self.remote_name()?, self.head);
+        let Some(remote) = self.tracking_remote()? else {
+            return Ok(None);
+        };
+        let remote_branch = format!("refs/remotes/{remote}/{}", self.head);
         let pushed = ref_commit(&self.repo, &remote_branch)? == Some(head);
         Ok(pushed.then(|| head.to_string()))
+    }
+
+    /// The name of the remote whose remote-tracking branches show what was pushed: the push
+    /// remote, or, if that is a URL, the remote with that URL, if there is one.
+    fn tracking_remote(&self) -> Res<Option<String>> {
+        let remote = self.remote_name()?;
+        if git2::Remote::is_valid_name(&remote) {
+            return Ok(Some(remote));
+        }
+        let names = self
+            .repo
+            .remotes()
+            .map_err(|e| Error::LocalPr(format!("Couldn't read the remotes: {e}")))?;
+        Ok(names
+            .iter()
+            .flatten()
+            .find(|name| {
+                self.repo
+                    .find_remote(name)
+                    .is_ok_and(|r| r.url() == Some(remote.as_str()))
+            })
+            .map(str::to_owned))
     }
 
     /// [`LocalBackend::compare_with_github`], for opening the PR, with the PR it is linked to,
