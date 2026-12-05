@@ -421,6 +421,9 @@ pub enum WalkthroughCommand {
         /// Read the manifest JSON from this file instead of stdin.
         #[clap(long)]
         file: Option<String>,
+        /// Overwrite an existing chapter for the exact same commit range (preserving its id and comments).
+        #[clap(long)]
+        replace: bool,
         /// The name of the agent that wrote this walkthrough.
         #[clap(long)]
         agent: Option<String>,

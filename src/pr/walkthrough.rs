@@ -403,6 +403,101 @@ pub(crate) fn short_oid(oid: Oid) -> String {
     s[..s.len().min(7)].to_owned()
 }
 
+fn commits_in_range(repo: &Repository, from_oid: Oid, to_oid: Oid) -> Res<HashSet<Oid>> {
+    let mut walk = repo
+        .revwalk()
+        .map_err(|e| Error::LocalPr(format!("Couldn't walk commits: {e}")))?;
+    walk.push(to_oid)
+        .map_err(|e| Error::LocalPr(format!("Couldn't walk from {to_oid}: {e}")))?;
+    walk.hide(from_oid)
+        .map_err(|e| Error::LocalPr(format!("Couldn't hide {from_oid}: {e}")))?;
+    let mut commits = HashSet::new();
+    for oid in walk {
+        commits.insert(
+            oid.map_err(|e| Error::LocalPr(format!("Couldn't read commit in range: {e}")))?,
+        );
+    }
+    Ok(commits)
+}
+
+/// Check whether adding a walkthrough for `from_oid..to_oid` conflicts with `existing` chapters.
+///
+/// Returns `Ok(Some(pos))` when `replace` is true and chapter `pos` covers the exact same
+/// `(from_oid, to_oid)` range, `Ok(None)` when the new chapter is disjoint from and follows all
+/// existing chapters, or an error explaining how to clear, replace, or pass `--from`.
+pub(crate) fn check_conflicts(
+    repo: &Repository,
+    existing: &[Walkthrough],
+    from_oid: Oid,
+    to_oid: Oid,
+    replace: bool,
+) -> Res<Option<usize>> {
+    if existing.is_empty() {
+        return Ok(None);
+    }
+    let from_str = from_oid.to_string();
+    let to_str = to_oid.to_string();
+    let from_short = short_oid(from_oid);
+    let to_short = short_oid(to_oid);
+
+    if let Some(pos) = existing
+        .iter()
+        .position(|w| w.from_oid == from_str && w.to_oid == to_str)
+    {
+        if replace {
+            return Ok(Some(pos));
+        }
+        let w = &existing[pos];
+        return Err(Error::LocalPr(format!(
+            "Walkthrough chapter {} ({from_short}..{to_short}, id: {}) already exists for this range. Run `delta tui review walkthrough clear` (or `--id {}`) first, or pass `--replace` to update it in place.",
+            pos + 1,
+            w.id,
+            w.id
+        )));
+    }
+
+    let new_commits = commits_in_range(repo, from_oid, to_oid)?;
+    for (idx, w) in existing.iter().enumerate() {
+        let w_from_short = &w.from_oid[..w.from_oid.len().min(7)];
+        let w_to_short = &w.to_oid[..w.to_oid.len().min(7)];
+        let w_from = Oid::from_str(&w.from_oid).ok();
+        let w_to = Oid::from_str(&w.to_oid).ok();
+
+        let superseded = match w_to {
+            Some(wt) if wt != to_oid => !repo.graph_descendant_of(to_oid, wt).unwrap_or(false),
+            None => true,
+            _ => false,
+        };
+        if superseded {
+            return Err(Error::LocalPr(format!(
+                "Walkthrough chapter {} ({w_from_short}..{w_to_short}, id: {}) is superseded (not an ancestor of {to_short}). Run `delta tui review walkthrough clear` first.",
+                idx + 1,
+                w.id
+            )));
+        }
+
+        if let (Some(wf), Some(wt)) = (w_from, w_to) {
+            let w_commits = commits_in_range(repo, wf, wt)?;
+            if w_commits.iter().any(|c| new_commits.contains(c)) {
+                if idx + 1 == existing.len() && wt != to_oid {
+                    return Err(Error::LocalPr(format!(
+                        "Walkthrough chapter {} ({w_from_short}..{w_to_short}) already covers commits in {from_short}..{to_short}. Pass `--from {w_to_short}` to add a follow-up chapter for only the new commits, or run `delta tui review walkthrough clear` first.",
+                        idx + 1
+                    )));
+                }
+                return Err(Error::LocalPr(format!(
+                    "Walkthrough chapter {} ({w_from_short}..{w_to_short}, id: {}) already covers commits in {from_short}..{to_short}. Run `delta tui review walkthrough clear` (or `--id {}`) first.",
+                    idx + 1,
+                    w.id,
+                    w.id
+                )));
+            }
+        }
+    }
+
+    Ok(None)
+}
+
 /// Which chapter, step, and span produced each `file_i` in a synthesized walkthrough diff.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EmittedSpan {

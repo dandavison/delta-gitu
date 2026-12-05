@@ -372,11 +372,16 @@ impl OpenThreads {
         self.reread_threads()
     }
 
-    /// The checkbox drawn before the file at `path`: blank when not a PR.
-    pub fn checkbox(&self, path: &str) -> &'static str {
+    /// The checkbox drawn before the file at `path` (and optional foreground color): blank when
+    /// not a PR.
+    pub fn checkbox(
+        &self,
+        path: &str,
+        file_i: usize,
+    ) -> (&'static str, Option<crate::style::Color>) {
         match &self.pr {
-            Some(pr) => pr.checkbox(path),
-            None => "    ",
+            Some(pr) => pr.checkbox(path, file_i),
+            None => ("    ", None),
         }
     }
 

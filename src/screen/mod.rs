@@ -1877,6 +1877,16 @@ impl Screen {
         Ok(())
     }
 
+    /// The `file_i` of the `ItemData::Delta` the cursor is on or inside, if any.
+    pub(crate) fn current_delta_file_i(&self) -> Option<usize> {
+        (0..=self.cursor)
+            .rev()
+            .find_map(|i| match &self.items.get(i)?.data {
+                ItemData::Delta { file_i, .. } => Some(*file_i),
+                _ => None,
+            })
+    }
+
     fn unfolded_here(&self) -> Option<usize> {
         if self.items.is_empty() {
             return None;
@@ -2512,8 +2522,16 @@ fn layout_item<'a>(layout: &mut UiTree<'a>, screen: &'a Screen, hide_cursor: boo
             && threads.pr().is_some()
         {
             let path = crate::threads::file_path(diff, *file_i);
+            let (label, fg) = threads.checkbox(&path, *file_i);
+            let checkbox_style = match fg {
+                Some(color) => Style {
+                    fg: Some(color),
+                    ..bg
+                },
+                None => bg,
+            };
             layout.row(opts(), |layout| {
-                layout_span(layout, (threads.checkbox(&path).into(), bg));
+                layout_span(layout, (label.into(), checkbox_style));
             });
         }
         if let Some(row) = screen.standing_in_row(item) {

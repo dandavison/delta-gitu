@@ -2083,6 +2083,11 @@ pub(crate) fn build_walkthrough_items(
     use pr::walkthrough::Attention;
 
     let config = &params.config;
+    let mut md = MarkdownContext {
+        renderer: &config.general.markdown_renderer,
+        cache: &pr.markdown_cache,
+        errors: vec![],
+    };
     let summary_style = Style::from(&config.style.pr_summary);
     let start_folded = config.general.start_folded;
     let box_panel = Panel {
@@ -2142,7 +2147,7 @@ pub(crate) fn build_walkthrough_items(
         let to_short = &latest.to_oid[..latest.to_oid.len().min(7)];
         let head_short = pr::walkthrough::short_oid(head);
         out.push(warning_row(&format!(
-            "Walkthrough is for {to_short} (HEAD is {head_short}) — O d for changes since checkpoint, W for full diff, O x to clear"
+            "Walkthrough is for {to_short} (HEAD is {head_short}) — R w for full diff, or `delta tui review walkthrough clear`"
         )));
     }
 
@@ -2203,8 +2208,8 @@ pub(crate) fn build_walkthrough_items(
             1,
             &chapter.summary,
             box_panel,
-            options.text,
-            &options.decoration,
+            options,
+            &mut md,
         ));
 
         let total_steps = chapter.steps.len();
@@ -2242,8 +2247,8 @@ pub(crate) fn build_walkthrough_items(
                 2,
                 &step.comment,
                 box_panel,
-                options.text,
-                &options.decoration,
+                options,
+                &mut md,
             ));
 
             // Step diff hunks at depth 2+, with unique ItemIds per (chapter, step, span).
@@ -2262,23 +2267,48 @@ pub(crate) fn build_walkthrough_items(
     out
 }
 
-/// Draw `text` inside the comment `Frame` box at `depth`, padded to `frame.text_width` with `style`.
+/// Draw `text` inside the comment `Frame` box at `depth`, rendering markdown consistently with
+/// review thread comments (falling back to wrapped plain text with OSC-8 markdown links when no
+/// markdown renderer is configured).
 fn walkthrough_box(
     id: ItemId,
     depth: usize,
     text: &str,
     panel: Panel,
-    style: Style,
-    decoration: &DecorationStyle,
+    options: &CommentOptions,
+    md: &mut MarkdownContext<'_>,
 ) -> Vec<Item> {
-    let frame = Frame::new(panel, decoration);
+    let frame = Frame::new(panel, &options.decoration);
+    let width = frame.text_width;
+    let style = options.text;
+    let padded = |mut row: Row| -> Row {
+        let used: usize = row
+            .iter()
+            .map(|(span, _)| crate::ui::display_text(span).width())
+            .sum();
+        row.push((" ".repeat(width.saturating_sub(used)), style));
+        row
+    };
     let mut items = Vec::new();
     if let Some(top) = frame.top(id, depth) {
         items.push(top);
     }
-    for line in wrap_plain(text, frame.text_width) {
-        let pad = frame.text_width.saturating_sub(line.width());
-        let content = vec![(format!("{line}{}", " ".repeat(pad)), style)];
+    let body_rows: Vec<Row> = if let Some(parsed) = md.render(text, width, "comment.md") {
+        trim_blank_parsed_lines(&parsed)
+            .iter()
+            .map(|line| padded(rendered_markdown_row(line, style)))
+            .collect()
+    } else {
+        let link = style.patch(options.link);
+        let mut rows = Vec::new();
+        for line in text.lines() {
+            for row in wrap(&shown(line), width, width) {
+                rows.push(padded(spans(&row, style, link)));
+            }
+        }
+        rows
+    };
+    for content in body_rows {
         items.push(Item {
             id,
             depth,

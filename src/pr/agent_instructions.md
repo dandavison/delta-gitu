@@ -277,11 +277,16 @@ the person asks for your review to be posted on its own, do this, syncing only b
 
 A walkthrough turns a diff into a narrative-ordered sequence of steps, stored as a chapter on the
 local PR. When a fresh walkthrough exists for HEAD, `delta tui` opens the PR in Walkthrough view
-(`W` toggles back to the standard diff; past chapters stay folded above the latest chapter).
+(`R w` toggles back to the standard diff; past chapters stay folded above the latest chapter).
 
 `delta tui review walkthrough set` enforces an exact-once coverage invariant: every `+` and `-`
 line in the commit range must be claimed by exactly one span. If any line is missing or claimed
 twice, the command refuses and prints the exact `path: old/new lines` to fix.
+
+Multiple walkthrough chapters are only allowed when each new chapter covers disjoint follow-up
+commits after the existing chapter(s) (via `--from <rev>`). `walkthrough set` refuses duplicate,
+overlapping, or superseded commit ranges: pass `--replace` to update an existing chapter for the
+exact same range in place (preserving its id and comments), or run `walkthrough clear` first.
 
 1. Read the diff and the changed files in full: `git diff <base>...<branch>` for a full PR
    walkthrough, or the diff since the person's review checkpoint for a follow-up chapter.
@@ -330,12 +335,22 @@ twice, the command refuses and prints the exact `path: old/new lines` to fix.
    EOF
    ```
 
+   To revise an existing chapter for the exact same commit range in place (keeping comments on
+   chapter/step headers attached), pass `--replace`:
+
+   ```sh
+   delta tui review walkthrough set --replace --agent <your-name> <<'EOF'
+   ...
+   EOF
+   ```
+
    Other commands:
 
    ```sh
    delta tui review walkthrough show
    delta tui review walkthrough show --format json
    delta tui review walkthrough clear
+   delta tui review walkthrough clear --id <chapter-id>
    ```
 
 3. Manifest rules:
@@ -377,7 +392,20 @@ twice, the command refuses and prints the exact `path: old/new lines` to fix.
    - **Account for mechanical changes without cluttering the story.** Less interesting changes
      (imports, formatting, boilerplate, test fixtures) still need steps to satisfy the coverage
      invariant — give them brief comments, place them later, and mark them `"attention": "low"`.
-   - **Present the result clearly.** When telling the person the walkthrough is ready (and that
-     `R R` opens it), lead with a short paragraph on the user-visible goal and main challenge,
-     followed by a concise narrative-arc summary (how many steps, what the major sections cover)
-     rather than dropping straight into file lists.
+   - **Present the result clearly and tell the person how to use it.** Lead with a short paragraph
+     on the user-visible goal and main challenge, followed by a concise narrative-arc summary (how
+     many steps, what the major sections cover) rather than dropping straight into file lists.
+     Include a brief reminder of how to navigate the walkthrough in `delta tui` (especially if the
+     person is new to walkthroughs or asks how to use them):
+     - `R R` opens the review (automatically in Walkthrough view when a fresh walkthrough exists
+       for HEAD); `R w` toggles between Walkthrough view and the standard full diff.
+     - `right` / `left` (or `tab`) unfolds and folds chapters, steps, and files; `Shift+Tab`
+       toggles the step outline (`[1/N]..[N/N]`). Low-attention steps (`(low)`) start folded;
+       high-attention steps are marked `★`.
+     - When there are multiple follow-up chapters, past chapters start folded at the top
+       (`▸ Chapter 1...`) and the latest chapter starts open below; move to a folded chapter
+       header and press `right` to view it.
+     - `x` ticks a file span's checkbox locally; once every span of a file in the chapter is
+       ticked, all of that file's checkboxes turn green and the file is marked Viewed on GitHub.
+     - `i` comments on any diff line, file header, step header, or chapter header; `@` sends a
+       message to an agent (`@/` opens the prompt picker).

@@ -11,6 +11,17 @@ fn review_cli(
     args: &[&str],
     input: &str,
 ) -> Result<String, crate::error::Error> {
+    let github = FakeGitHub::new("", "");
+    *github.has_pr.borrow_mut() = false;
+    review_cli_with_github(dir, args, input, Arc::new(github))
+}
+
+fn review_cli_with_github(
+    dir: &std::path::Path,
+    args: &[&str],
+    input: &str,
+    github: Arc<FakeGitHub>,
+) -> Result<String, crate::error::Error> {
     use clap::Parser;
     let is_pr_sub = matches!(
         args.first().copied(),
@@ -19,21 +30,19 @@ fn review_cli(
     let sub = if is_pr_sub { "review" } else { "threads" };
     let parsed = crate::cli::Args::try_parse_from(["gitu", sub].iter().chain(args))
         .unwrap_or_else(|e| panic!("CLI failed to parse {:?}: {e}", args));
-    let github = FakeGitHub::new("", "");
-    *github.has_pr.borrow_mut() = false;
     let mut out = vec![];
     match parsed.command {
         Some(crate::cli::Commands::Threads { command }) => crate::pr::cli::run_threads(
             &command,
             git2::Repository::open(dir).ok(),
-            Arc::new(github),
+            github,
             &mut input.as_bytes(),
             &mut out,
         )?,
         Some(crate::cli::Commands::Review { command }) => crate::pr::cli::run_pr(
             &command,
             git2::Repository::open(dir).unwrap(),
-            Arc::new(github),
+            github,
             &mut input.as_bytes(),
             &mut out,
         )?,
@@ -192,7 +201,39 @@ fn walkthrough_set_from_chains_a_second_chapter() {
 }
 
 #[test]
-fn walkthrough_set_replaces_existing_chapter_for_the_same_range() {
+fn walkthrough_set_refuses_duplicate_range_without_replace() {
+    let mut ctx = setup_clone!();
+    local_pr::setup(&mut ctx);
+
+    let first = r#"{
+        "summary": "First draft.",
+        "steps": [
+            { "comment": "All changes.", "spans": [{ "path": "added.txt" }, { "path": "lines.txt" }] }
+        ]
+    }"#;
+    let second = r#"{
+        "summary": "Second draft.",
+        "steps": [
+            { "comment": "All changes, again.", "spans": [{ "path": "added.txt" }, { "path": "lines.txt" }] }
+        ]
+    }"#;
+    review_cli(&ctx.dir, &["walkthrough", "set"], first).unwrap();
+
+    let err = review_cli(&ctx.dir, &["walkthrough", "set"], second)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("already exists"), "{err}");
+    assert!(err.contains("walkthrough clear"), "{err}");
+    assert!(err.contains("--replace"), "{err}");
+
+    let json = review_cli(&ctx.dir, &["walkthrough", "show", "--format", "json"], "").unwrap();
+    let chapters: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(chapters.as_array().unwrap().len(), 1);
+    assert_eq!(chapters[0]["summary"], "First draft.");
+}
+
+#[test]
+fn walkthrough_set_with_replace_updates_existing_chapter_for_same_range() {
     let mut ctx = setup_clone!();
     local_pr::setup(&mut ctx);
 
@@ -209,12 +250,114 @@ fn walkthrough_set_replaces_existing_chapter_for_the_same_range() {
         ]
     }"#;
     review_cli(&ctx.dir, &["walkthrough", "set"], first).unwrap();
-    review_cli(&ctx.dir, &["walkthrough", "set"], revised).unwrap();
+    review_cli(&ctx.dir, &["walkthrough", "set", "--replace"], revised).unwrap();
 
     let json = review_cli(&ctx.dir, &["walkthrough", "show", "--format", "json"], "").unwrap();
     let chapters: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(chapters.as_array().unwrap().len(), 1);
     assert_eq!(chapters[0]["summary"], "Revised draft.");
+}
+
+#[test]
+fn walkthrough_set_refuses_overlapping_range_after_new_commit() {
+    let mut ctx = setup_clone!();
+    local_pr::setup(&mut ctx);
+
+    let c1_short = run(&ctx.dir, &["git", "rev-parse", "--short=7", "HEAD"]);
+    let c1_short = c1_short.trim();
+
+    let chapter1 = r#"{
+        "summary": "Initial implementation.",
+        "steps": [
+            { "comment": "All initial changes.", "spans": [{ "path": "added.txt" }, { "path": "lines.txt" }] }
+        ]
+    }"#;
+    review_cli(&ctx.dir, &["walkthrough", "set"], chapter1).unwrap();
+
+    // Commit a follow-up change, then try to set a full-PR walkthrough without --from or clearing.
+    commit(&ctx.dir, "added.txt", "added\nsecond line\n");
+    let full_again = r#"{
+        "summary": "Full PR again.",
+        "steps": [
+            { "comment": "Everything.", "spans": [{ "path": "added.txt" }, { "path": "lines.txt" }] }
+        ]
+    }"#;
+    let err = review_cli(&ctx.dir, &["walkthrough", "set"], full_again)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("already covers commits"), "{err}");
+    assert!(err.contains(&format!("--from {c1_short}")), "{err}");
+    assert!(err.contains("walkthrough clear"), "{err}");
+
+    let json = review_cli(&ctx.dir, &["walkthrough", "show", "--format", "json"], "").unwrap();
+    let chapters: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(chapters.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn walkthrough_set_refuses_subrange_already_covered_by_existing_chapter() {
+    let mut ctx = setup_clone!();
+    local_pr::setup(&mut ctx);
+
+    let full = r#"{
+        "summary": "Full branch.",
+        "steps": [
+            { "comment": "All changes.", "spans": [{ "path": "added.txt" }, { "path": "lines.txt" }] }
+        ]
+    }"#;
+    review_cli(&ctx.dir, &["walkthrough", "set"], full).unwrap();
+
+    // HEAD~1..HEAD only touches added.txt, which is already covered by Chapter 1.
+    let subrange = r#"{
+        "summary": "Just HEAD.",
+        "steps": [
+            { "comment": "Only added.txt.", "spans": [{ "path": "added.txt" }] }
+        ]
+    }"#;
+    let err = review_cli(
+        &ctx.dir,
+        &["walkthrough", "set", "--from", "HEAD~1"],
+        subrange,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("already covers commits"), "{err}");
+    assert!(err.contains("walkthrough clear"), "{err}");
+}
+
+#[test]
+fn walkthrough_set_refuses_when_existing_chapter_is_superseded() {
+    let mut ctx = setup_clone!();
+    local_pr::setup(&mut ctx);
+
+    let chapter1 = r#"{
+        "summary": "Before amend.",
+        "steps": [
+            { "comment": "All changes.", "spans": [{ "path": "added.txt" }, { "path": "lines.txt" }] }
+        ]
+    }"#;
+    review_cli(&ctx.dir, &["walkthrough", "set"], chapter1).unwrap();
+
+    // Amend HEAD so Chapter 1's to_oid is no longer an ancestor of HEAD.
+    std::fs::write(ctx.dir.join("added.txt"), "amended\n").unwrap();
+    run(&ctx.dir, &["git", "add", "added.txt"]);
+    run(&ctx.dir, &["git", "commit", "--amend", "-m", "amend added"]);
+
+    let after_amend = r#"{
+        "summary": "After amend.",
+        "steps": [
+            { "comment": "All changes.", "spans": [{ "path": "added.txt" }, { "path": "lines.txt" }] }
+        ]
+    }"#;
+    let err = review_cli(&ctx.dir, &["walkthrough", "set"], after_amend)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("superseded"), "{err}");
+    assert!(err.contains("walkthrough clear"), "{err}");
+
+    // Clearing first lets the new walkthrough succeed.
+    review_cli(&ctx.dir, &["walkthrough", "clear"], "").unwrap();
+    review_cli(&ctx.dir, &["walkthrough", "set"], after_amend).unwrap();
 }
 
 #[test]
@@ -1085,7 +1228,7 @@ fn updating_walkthrough_preserves_chapter_id_and_walkthrough_comments() {
             }
         ]
     }"#;
-    review_cli(&ctx.dir, &["walkthrough", "set"], manifest_v2).unwrap();
+    review_cli(&ctx.dir, &["walkthrough", "set", "--replace"], manifest_v2).unwrap();
     let v2_json: serde_json::Value = serde_json::from_str(
         &review_cli(&ctx.dir, &["walkthrough", "show", "--format", "json"], "").unwrap(),
     )
@@ -1176,5 +1319,348 @@ fn help_in_review_hints_at_agent_mentions_and_prompt_picker() {
     assert!(
         help.contains("@/") && help.contains("Agent prompts (walkthrough, review)"),
         "expected @/ prompt picker hint in ? help:\n{help}"
+    );
+}
+
+#[test]
+fn user_can_unfold_and_fold_past_walkthrough_chapters_in_tui() {
+    let mut ctx = setup_clone!();
+    local_pr::setup(&mut ctx);
+
+    let chapter1 = r#"{
+        "summary": "Chapter one initial work.",
+        "steps": [
+            { "title": "First step", "comment": "Chapter one prose.", "spans": [{ "path": "added.txt" }, { "path": "lines.txt" }] }
+        ]
+    }"#;
+    review_cli(&ctx.dir, &["walkthrough", "set"], chapter1).unwrap();
+
+    commit(&ctx.dir, "added.txt", "added\nround two line\n");
+    let chapter2 = r#"{
+        "summary": "Chapter two follow-up.",
+        "steps": [
+            {
+                "title": "Follow-up edit",
+                "comment": "Chapter two prose.",
+                "spans": [{ "path": "added.txt", "new_lines": [2, 2] }]
+            }
+        ]
+    }"#;
+    review_cli(
+        &ctx.dir,
+        &["walkthrough", "set", "--from", "HEAD~1"],
+        chapter2,
+    )
+    .unwrap();
+
+    let mut app = local_pr::init_app(&mut ctx);
+    ctx.update(&mut app, keys("RR"));
+    let initial = ctx.redact_buffer();
+    assert!(!initial.contains("Chapter one prose."), "{initial}");
+    assert!(initial.contains("Chapter two prose."), "{initial}");
+
+    // Unfold Chapter 1 with right.
+    ctx.update(&mut app, keys("/Chapter 1<enter><right>"));
+    let unfolded = ctx.redact_buffer();
+    assert!(
+        unfolded.contains("Chapter one prose."),
+        "expected Chapter 1 prose after unfolding:\n{unfolded}"
+    );
+
+    // Fold Chapter 1 back with left.
+    ctx.update(&mut app, keys("<left>"));
+    let refolded = ctx.redact_buffer();
+    assert!(
+        !refolded.contains("Chapter one prose."),
+        "expected Chapter 1 prose hidden after folding:\n{refolded}"
+    );
+}
+
+#[test]
+fn stale_walkthrough_banner_shows_valid_keys_and_clear_command() {
+    let mut ctx = setup_clone!();
+    local_pr::setup(&mut ctx);
+
+    let chapter1 = r#"{
+        "summary": "Initial.",
+        "steps": [
+            { "title": "First", "comment": "Initial prose.", "spans": [{ "path": "added.txt" }, { "path": "lines.txt" }] }
+        ]
+    }"#;
+    review_cli(&ctx.dir, &["walkthrough", "set"], chapter1).unwrap();
+
+    // Advance HEAD so the walkthrough is stale.
+    commit(&ctx.dir, "added.txt", "added\nnewer\n");
+
+    let mut app = local_pr::init_app(&mut ctx);
+    // Stale walkthrough opens in standard diff; R w switches to walkthrough view.
+    ctx.update(&mut app, keys("RRRw"));
+    let screen = ctx.redact_buffer();
+    assert!(
+        screen.contains("Walkthrough is for"),
+        "expected stale walkthrough banner:\n{screen}"
+    );
+    assert!(
+        screen.contains("R w") && screen.contains("walkthrough clear"),
+        "expected valid key/command hints in banner:\n{screen}"
+    );
+    assert!(
+        !screen.contains("O d") && !screen.contains("O x"),
+        "banner should not mention removed O d / O x bindings:\n{screen}"
+    );
+}
+
+#[test]
+fn walkthrough_shows_github_pr_title_and_body_above_chapters() {
+    let mut ctx = setup_clone!();
+    let github = super::pr::setup(&ctx);
+    *github.title.borrow_mut() = Some("Fix caching bug".to_owned());
+    *github.body.borrow_mut() =
+        Some("First line of description.\nSecond line with detail.".to_owned());
+
+    let manifest = r#"{
+        "summary": "Walkthrough overview.",
+        "steps": [
+            {
+                "title": "Update files",
+                "comment": "Adds added.txt and updates lines.txt.",
+                "spans": [{ "path": "added.txt" }, { "path": "lines.txt" }]
+            }
+        ]
+    }"#;
+    review_cli_with_github(&ctx.dir, &["walkthrough", "set"], manifest, github.clone()).unwrap();
+    let mut app = super::pr::init_app(&mut ctx, &github);
+    ctx.resize(&mut app, &[(100, 40)]);
+    ctx.update(&mut app, keys("RR"));
+    let screen = ctx.redact_buffer();
+
+    assert!(
+        screen.contains("Fix caching bug"),
+        "expected PR title in walkthrough view:\n{screen}"
+    );
+    assert!(
+        screen.contains("First line of description."),
+        "expected PR body in walkthrough view:\n{screen}"
+    );
+    assert!(
+        screen.contains("Walkthrough overview."),
+        "expected walkthrough overview:\n{screen}"
+    );
+    assert!(
+        screen.contains("[1/1] Update files"),
+        "expected walkthrough step:\n{screen}"
+    );
+    let body_pos = screen.find("First line of description.").unwrap();
+    let chapter_pos = screen.find("Chapter 1").unwrap();
+    assert!(
+        body_pos < chapter_pos,
+        "PR body should appear above Chapter 1:\n{screen}"
+    );
+}
+
+/// In walkthrough view, checking a file's checkbox (`x`) ticks only that span locally until all
+/// spans of that file in the chapter are checked, at which point all of that file's checkboxes
+/// turn green and the file is marked Viewed on GitHub. Unchecking one span unmarks the file on
+/// GitHub while keeping the other spans locally checked (no longer green).
+#[test]
+fn walkthrough_checkboxes_stay_local_until_all_file_spans_checked_then_turn_green_on_github() {
+    use crate::style::Color;
+
+    let mut ctx = setup_clone!();
+    local_pr::setup(&mut ctx);
+    run(&ctx.dir, &["git", "checkout", "main"]);
+    commit(
+        &ctx.dir,
+        "split.txt",
+        "a1\na2\na3\na4\na5\na6\na7\na8\na9\na10\n",
+    );
+    run(&ctx.dir, &["git", "checkout", "feature"]);
+    run(&ctx.dir, &["git", "rebase", "main"]);
+    commit(
+        &ctx.dir,
+        "split.txt",
+        "A1\na2\na3\na4\na5\na6\na7\na8\na9\nA10\n",
+    );
+    let github = Arc::new(FakeGitHub::new(
+        run(&ctx.dir, &["git", "rev-parse", "main"]).trim(),
+        run(&ctx.dir, &["git", "rev-parse", "feature"]).trim(),
+    ));
+    *github.commits.borrow_mut() = 3;
+    github
+        .viewed
+        .borrow_mut()
+        .insert("split.txt".to_owned(), crate::pr::ViewedState::Unviewed);
+
+    let manifest = r#"{
+        "summary": "Splits split.txt across two steps.",
+        "steps": [
+            {
+                "title": "Top of split.txt",
+                "comment": "Changes line 1.",
+                "spans": [
+                    { "path": "split.txt", "old_lines": [1, 1], "new_lines": [1, 1] },
+                    { "path": "added.txt" },
+                    { "path": "lines.txt" }
+                ]
+            },
+            {
+                "title": "Bottom of split.txt",
+                "comment": "Changes line 10.",
+                "spans": [
+                    { "path": "split.txt", "old_lines": [10, 10], "new_lines": [10, 10] }
+                ]
+            }
+        ]
+    }"#;
+    review_cli_with_github(&ctx.dir, &["walkthrough", "set"], manifest, github.clone()).unwrap();
+
+    let mut app = super::pr::init_app(&mut ctx, &github);
+    ctx.resize(&mut app, &[(100, 40)]);
+    ctx.update(&mut app, keys("RR"));
+
+    // Helper: return `(row_text, checkbox_fg_color)` for each `split.txt` file header row on screen.
+    let split_rows = |ctx: &TestContext| -> Vec<(String, Color)> {
+        let crate::term::TermBackend::Test { buffer: buf, .. } = &ctx.term else {
+            unreachable!()
+        };
+        let mut rows = Vec::new();
+        for y in 0..buf.height as usize {
+            let row = &buf.cells[y * buf.width as usize..(y + 1) * buf.width as usize];
+            let line: String = row.iter().map(|c| c.symbol.as_str()).collect();
+            if line.contains("split.txt")
+                && !line.contains("Top of")
+                && !line.contains("Bottom of")
+                && !line.contains("Splits")
+            {
+                // Column 1 is the `[` of `[ ] ` / `[x] ` (column 0 is the cursor gutter).
+                let fg = row[1].fg;
+                rows.push((line, fg));
+            }
+        }
+        rows
+    };
+
+    // Initially both split.txt spans are unchecked and GitHub is Unviewed.
+    let initial = split_rows(&ctx);
+    assert_eq!(
+        initial.len(),
+        2,
+        "expected 2 split.txt headers: {initial:?}\n{}",
+        ctx.redact_buffer()
+    );
+    assert!(
+        initial[0].0.contains("[ ] "),
+        "{initial:?}\n{}",
+        ctx.redact_buffer()
+    );
+    assert!(initial[1].0.contains("[ ] "), "{initial:?}");
+    assert_eq!(
+        github.viewed.borrow().get("split.txt"),
+        Some(&crate::pr::ViewedState::Unviewed)
+    );
+
+    // 1. Check only the first split.txt span: stays local (not green), GitHub stays Unviewed.
+    ctx.update(&mut app, keys("/Top of split.txt<enter>jx"));
+    let after_first = split_rows(&ctx);
+    assert_eq!(after_first.len(), 2, "{after_first:?}");
+    assert!(after_first[0].0.contains("[x] "), "{after_first:?}");
+    assert_ne!(
+        after_first[0].1,
+        Color::Green,
+        "partial local check should not be green: {after_first:?}"
+    );
+    assert!(
+        after_first[1].0.contains("[ ] "),
+        "second span should remain unchecked: {after_first:?}"
+    );
+    assert_eq!(
+        github.viewed.borrow().get("split.txt"),
+        Some(&crate::pr::ViewedState::Unviewed),
+        "GitHub should not be marked Viewed until all spans of the file are checked"
+    );
+
+    // 2. Check the second split.txt span: now all spans of split.txt are checked ->
+    // both checkboxes turn green and GitHub is marked Viewed.
+    ctx.update(&mut app, keys("/Bottom of split.txt<enter>jx"));
+    let after_second = split_rows(&ctx);
+    assert_eq!(after_second.len(), 2, "{after_second:?}");
+    assert!(after_second[0].0.contains("[x] "), "{after_second:?}");
+    assert!(after_second[1].0.contains("[x] "), "{after_second:?}");
+    assert_eq!(
+        after_second[0].1,
+        Color::Green,
+        "first span should turn green once all spans are checked: {after_second:?}"
+    );
+    assert_eq!(
+        after_second[1].1,
+        Color::Green,
+        "second span should turn green once all spans are checked: {after_second:?}"
+    );
+    assert_eq!(
+        github.viewed.borrow().get("split.txt"),
+        Some(&crate::pr::ViewedState::Viewed),
+        "GitHub should be marked Viewed once all spans of the file are checked"
+    );
+
+    // 3. Uncheck the first split.txt span: GitHub becomes Unviewed, first span is [ ],
+    // second span remains locally [x] (no longer green).
+    ctx.update(&mut app, keys("gg/Top of split.txt<enter>jx"));
+    let after_uncheck = split_rows(&ctx);
+    assert_eq!(after_uncheck.len(), 2, "{after_uncheck:?}");
+    assert!(after_uncheck[0].0.contains("[ ] "), "{after_uncheck:?}");
+    assert!(
+        after_uncheck[1].0.contains("[x] "),
+        "second span should stay locally checked: {after_uncheck:?}"
+    );
+    assert_ne!(
+        after_uncheck[1].1,
+        Color::Green,
+        "second span should no longer be green after unchecking first span: {after_uncheck:?}"
+    );
+    assert_eq!(
+        github.viewed.borrow().get("split.txt"),
+        Some(&crate::pr::ViewedState::Unviewed),
+        "GitHub should be unmarked when a span is unchecked"
+    );
+}
+
+#[test]
+fn walkthrough_overview_and_step_prose_render_markdown() {
+    let mut ctx = setup_clone!();
+    local_pr::setup(&mut ctx);
+    ctx.config().general.markdown_renderer = super::markdown::fake_markdown_renderer();
+
+    let manifest = r##"{
+        "summary": "# Overview Heading\n\nExplains the overall goal.",
+        "steps": [
+            {
+                "title": "Add file",
+                "comment": "# Step Heading\n\nAdds `added.txt` and updates `lines.txt`.",
+                "spans": [{ "path": "added.txt" }, { "path": "lines.txt" }]
+            }
+        ]
+    }"##;
+    review_cli(&ctx.dir, &["walkthrough", "set"], manifest).unwrap();
+
+    let mut app = local_pr::init_app(&mut ctx);
+    ctx.resize(&mut app, &[(100, 40)]);
+    ctx.update(&mut app, keys("RR"));
+    let screen = ctx.redact_buffer();
+
+    assert!(
+        screen.contains("Overview Heading") && screen.contains("═════"),
+        "expected rendered markdown in walkthrough overview:\n{screen}"
+    );
+    assert!(
+        !screen.contains("# Overview Heading"),
+        "raw markdown heading marker should be rendered:\n{screen}"
+    );
+    assert!(
+        screen.contains("Step Heading"),
+        "expected rendered markdown in walkthrough step prose:\n{screen}"
+    );
+    assert!(
+        !screen.contains("# Step Heading"),
+        "raw markdown heading marker in step prose should be rendered:\n{screen}"
     );
 }

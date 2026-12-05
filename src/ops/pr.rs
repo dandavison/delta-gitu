@@ -1012,7 +1012,7 @@ impl OpTrait for ToggleViewed {
             | ItemData::ReviewComment { thread_id, .. } => FileOf::Thread(thread_id.clone()),
             _ => {
                 let (diff, file_i) = file_of(target)?;
-                FileOf::Path(pr::file_path(diff, file_i))
+                FileOf::Path(pr::file_path(diff, file_i), file_i)
             }
         };
         Some(Rc::new(move |app, _term| {
@@ -1025,16 +1025,71 @@ impl OpTrait for ToggleViewed {
                 app.display_error(NO_REVIEW);
                 return Ok(());
             };
-            let path = match &file {
-                FileOf::Path(path) => path.clone(),
+            let (path, target_file_i) = match &file {
+                FileOf::Path(path, file_i) => (path.clone(), Some(*file_i)),
                 FileOf::Thread(thread_id) => match threads.thread_file(thread_id) {
-                    Some(path) => path,
+                    Some(path) => (path, app.screen().current_delta_file_i()),
                     None => {
                         app.display_error("This comment is not on a file");
                         return Ok(());
                     }
                 },
             };
+            if pr.view.get() == pr::PrView::Walkthrough
+                && let Some(file_i) = target_file_i
+                && let Some(span) = pr.walkthrough_spans.borrow().get(file_i).cloned()
+            {
+                let span_key = span.key();
+                let sibling_keys: Vec<String> = pr
+                    .walkthrough_spans
+                    .borrow()
+                    .iter()
+                    .filter(|s| s.chapter_id == span.chapter_id && s.path == path)
+                    .map(pr::WalkthroughSpan::key)
+                    .collect();
+                let file_viewed = pr.viewed.borrow().get(&path) == Some(&ViewedState::Viewed);
+                let span_checked =
+                    file_viewed || pr.walkthrough_viewed.borrow().contains(&span_key);
+                if !span_checked {
+                    pr.walkthrough_viewed.borrow_mut().insert(span_key);
+                    let all_checked = !sibling_keys.is_empty()
+                        && sibling_keys
+                            .iter()
+                            .all(|k| pr.walkthrough_viewed.borrow().contains(k));
+                    if let Some(local) = pr.backend.as_local() {
+                        local.set_walkthrough_viewed(&pr.walkthrough_viewed.borrow())?;
+                    }
+                    if all_checked {
+                        pr.backend.set_viewed(&path, true)?;
+                        pr.viewed
+                            .borrow_mut()
+                            .insert(path.clone(), ViewedState::Viewed);
+                    }
+                    app.screen_mut().fold_file()?;
+                } else {
+                    if file_viewed {
+                        {
+                            let mut wv = pr.walkthrough_viewed.borrow_mut();
+                            for k in &sibling_keys {
+                                if *k != span_key {
+                                    wv.insert(k.clone());
+                                }
+                            }
+                            wv.remove(&span_key);
+                        }
+                        pr.backend.set_viewed(&path, false)?;
+                        pr.viewed
+                            .borrow_mut()
+                            .insert(path.clone(), ViewedState::Unviewed);
+                    } else {
+                        pr.walkthrough_viewed.borrow_mut().remove(&span_key);
+                    }
+                    if let Some(local) = pr.backend.as_local() {
+                        local.set_walkthrough_viewed(&pr.walkthrough_viewed.borrow())?;
+                    }
+                }
+                return Ok(());
+            }
             let viewed = pr.viewed.borrow().get(&path) != Some(&ViewedState::Viewed);
             pr.backend.set_viewed(&path, viewed)?;
             let state = if viewed {
@@ -1061,7 +1116,7 @@ impl OpTrait for ToggleViewed {
 
 /// The file `x` ticks: one on screen, or the one a thread under the cursor is on.
 enum FileOf {
-    Path(String),
+    Path(String, usize),
     Thread(String),
 }
 

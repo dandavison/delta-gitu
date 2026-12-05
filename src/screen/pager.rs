@@ -505,6 +505,19 @@ impl Source {
                         let chapters = pr_state.walkthroughs.borrow().clone();
                         let (patch, emitted) =
                             crate::pr::walkthrough::build_combined_diff(repo, &chapters);
+                        *pr_state.walkthrough_spans.borrow_mut() = emitted
+                            .iter()
+                            .map(|e| {
+                                let chapter = &chapters[e.chapter_i];
+                                let span = &chapter.steps[e.step_i].spans[e.span_i];
+                                crate::pr::WalkthroughSpan {
+                                    chapter_id: chapter.id.clone(),
+                                    step_i: e.step_i,
+                                    span_i: e.span_i,
+                                    path: span.path.clone(),
+                                }
+                            })
+                            .collect();
                         let shape = Shape::Walkthrough {
                             pr: Rc::clone(pr),
                             chapters,

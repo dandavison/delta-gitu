@@ -942,14 +942,15 @@ impl LocalBackend {
     }
 
     /// Validate `manifest` against `from_oid..head` and store it as a walkthrough chapter.
-    /// If a chapter for the exact same `(from_oid, to_oid)` already exists, it is replaced;
-    /// otherwise the new chapter is appended. Returns the 1-indexed chapter number and stored
-    /// chapter.
+    /// Refuses duplicate, overlapping, or superseded ranges unless `replace` is true for an
+    /// exact-range match (in which case the chapter is updated in place, preserving its id).
+    /// Returns the 1-indexed chapter number and stored chapter.
     pub fn set_walkthrough(
         &self,
         from: Option<&str>,
         manifest: Manifest,
         agent: Option<String>,
+        replace: bool,
     ) -> Res<(usize, Walkthrough)> {
         let version = self.version()?;
         let from_oid = if let Some(rev) = from {
@@ -962,6 +963,9 @@ impl LocalBackend {
             version.merge_base
         };
         let to_oid = version.head;
+
+        let existing = self.store.read()?.walkthroughs;
+        walkthrough::check_conflicts(&self.repo, &existing, from_oid, to_oid, replace)?;
 
         walkthrough::validate(&self.repo, from_oid, to_oid, &manifest)?;
 
@@ -979,23 +983,36 @@ impl LocalBackend {
 
         let mut chapter_num = 0;
         let mut stored = chapter.clone();
+        let mut conflict_err: Option<Error> = None;
         self.store.update(|file| {
-            if let Some(pos) = file
-                .walkthroughs
-                .iter()
-                .position(|w| w.from_oid == from_str && w.to_oid == to_str)
-            {
-                let mut updated = chapter.clone();
-                updated.id = file.walkthroughs[pos].id.clone();
-                stored = updated.clone();
-                file.walkthroughs[pos] = updated;
-                chapter_num = pos + 1;
-            } else {
-                file.walkthroughs.push(chapter.clone());
-                chapter_num = file.walkthroughs.len();
+            match walkthrough::check_conflicts(
+                &self.repo,
+                &file.walkthroughs,
+                from_oid,
+                to_oid,
+                replace,
+            ) {
+                Err(e) => {
+                    conflict_err = Some(e);
+                    return;
+                }
+                Ok(Some(pos)) => {
+                    let mut updated = chapter.clone();
+                    updated.id = file.walkthroughs[pos].id.clone();
+                    stored = updated.clone();
+                    file.walkthroughs[pos] = updated;
+                    chapter_num = pos + 1;
+                }
+                Ok(None) => {
+                    file.walkthroughs.push(chapter.clone());
+                    chapter_num = file.walkthroughs.len();
+                }
             }
             finish_pr_messages(&mut file.messages);
         })?;
+        if let Some(err) = conflict_err {
+            return Err(err);
+        }
         Ok((chapter_num, stored))
     }
 
@@ -1030,9 +1047,41 @@ impl LocalBackend {
                 Some(id) => file.walkthroughs.retain(|w| w.id != id),
                 None => file.walkthroughs.clear(),
             }
+            let remaining: HashSet<&str> =
+                file.walkthroughs.iter().map(|w| w.id.as_str()).collect();
+            for ticks in file.walkthrough_viewed.values_mut() {
+                ticks.retain(|key| {
+                    key.split(':')
+                        .next()
+                        .is_some_and(|cid| remaining.contains(cid))
+                });
+            }
+            file.walkthrough_viewed.retain(|_, ticks| !ticks.is_empty());
             removed = before - file.walkthroughs.len();
         })?;
         Ok(removed)
+    }
+
+    /// Walkthrough span keys (`<chapter_id>:<step_i>:<span_i>`) ticked locally by this reviewer.
+    pub fn walkthrough_viewed(&self) -> Res<HashSet<String>> {
+        let file = self.store.read()?;
+        Ok(file
+            .walkthrough_viewed
+            .get(&self.reviewer)
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_default())
+    }
+
+    /// Persist this reviewer's locally ticked walkthrough span keys.
+    pub fn set_walkthrough_viewed(&self, keys: &HashSet<String>) -> Res<()> {
+        self.store.update(|file| {
+            if keys.is_empty() {
+                file.walkthrough_viewed.remove(&self.reviewer);
+            } else {
+                file.walkthrough_viewed
+                    .insert(self.reviewer.clone(), keys.iter().cloned().collect());
+            }
+        })
     }
 
     /// The PR's threads, on their lines in `version`. A thread is on the line its anchor records
@@ -3589,6 +3638,9 @@ struct PrFile {
     /// Guided walkthrough chapters attached to this review, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     walkthroughs: Vec<Walkthrough>,
+    /// Per-reviewer locally ticked walkthrough span keys (`<chapter_id>:<step_i>:<span_i>`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    walkthrough_viewed: BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
 /// The commits the PR's diff was of when `message` was sent.
@@ -3826,6 +3878,7 @@ impl Store {
                     github_viewed: None,
                     messages: vec![],
                     walkthroughs: vec![],
+                    walkthrough_viewed: BTreeMap::new(),
                 });
             }
             Err(e) => return Err(self.error("read", e)),

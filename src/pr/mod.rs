@@ -93,10 +93,29 @@ pub(crate) enum PrView {
     Walkthrough,
 }
 
+/// One emitted walkthrough span (`file_i` in the synthesized walkthrough diff).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WalkthroughSpan {
+    pub chapter_id: String,
+    pub step_i: usize,
+    pub span_i: usize,
+    pub path: String,
+}
+
+impl WalkthroughSpan {
+    pub(crate) fn key(&self) -> String {
+        format!("{}:{}:{}", self.chapter_id, self.step_i, self.span_i)
+    }
+}
+
 /// PR-specific state on a screen showing a PR (as opposed to workspace files).
 pub(crate) struct PrState {
     pub backend: Rc<dyn PrBackend>,
     pub viewed: RefCell<HashMap<String, ViewedState>>,
+    /// Locally ticked walkthrough span keys (`<chapter_id>:<step_i>:<span_i>`).
+    pub walkthrough_viewed: RefCell<HashSet<String>>,
+    /// Mapping from synthesized walkthrough `file_i` to its chapter/step/span/path.
+    pub walkthrough_spans: RefCell<Vec<WalkthroughSpan>>,
     pub pending_review: RefCell<Option<PendingReview>>,
     /// How the branch stands against GitHub's PR, when it isn't where GitHub has it, and what to
     /// do about it, as the row above the diff says it.
@@ -179,6 +198,11 @@ impl PrState {
             .map(local::LocalBackend::walkthroughs)
             .transpose()?
             .unwrap_or_default();
+        let walkthrough_viewed = backend
+            .as_local()
+            .map(local::LocalBackend::walkthrough_viewed)
+            .transpose()?
+            .unwrap_or_default();
         let has_fresh_walkthrough = version.is_some_and(|v| {
             walkthroughs
                 .last()
@@ -197,6 +221,8 @@ impl PrState {
         Ok(Self {
             unpushable: RefCell::new(unpushable(backend.as_ref(), threads)?),
             viewed: RefCell::new(backend.viewed()?),
+            walkthrough_viewed: RefCell::new(walkthrough_viewed),
+            walkthrough_spans: RefCell::new(vec![]),
             version: std::cell::Cell::new(version),
             git: RefCell::new(None),
             pending_review: RefCell::new(backend.pending_review()?),
@@ -217,6 +243,7 @@ impl PrState {
         *self.summary.borrow_mut() = summary(self.backend.as_ref(), self.version.get())?;
         if let Some(local) = self.backend.as_local() {
             *self.walkthroughs.borrow_mut() = local.walkthroughs()?;
+            *self.walkthrough_viewed.borrow_mut() = local.walkthrough_viewed()?;
         }
         Ok(())
     }
@@ -230,15 +257,44 @@ impl PrState {
         }
     }
 
-    /// The checkbox drawn before the file at `path`: blank for a file the backend does not have
-    /// in the PR, such as one changed by a commit not pushed.
-    pub fn checkbox(&self, path: &str) -> &'static str {
-        match self.viewed.borrow().get(path) {
+    /// The checkbox drawn before the file at `path` (and optional foreground color): blank for a
+    /// file the backend does not have in the PR, such as one changed by a commit not pushed.
+    ///
+    /// In walkthrough view, per-span checkboxes are local-only (default color) until every span of
+    /// that file in the chapter is checked, at which point the file is marked Viewed on GitHub and
+    /// all of its checkboxes turn green.
+    pub fn checkbox(
+        &self,
+        path: &str,
+        file_i: usize,
+    ) -> (&'static str, Option<crate::style::Color>) {
+        if self.view.get() == PrView::Walkthrough {
+            return match self.viewed.borrow().get(path) {
+                None => ("    ", None),
+                Some(ViewedState::Viewed) => ("[x] ", Some(crate::style::Color::Green)),
+                Some(state) => {
+                    let span_checked = self
+                        .walkthrough_spans
+                        .borrow()
+                        .get(file_i)
+                        .is_some_and(|s| self.walkthrough_viewed.borrow().contains(&s.key()));
+                    if span_checked {
+                        ("[x] ", None)
+                    } else if *state == ViewedState::Dismissed {
+                        ("[~] ", None)
+                    } else {
+                        ("[ ] ", None)
+                    }
+                }
+            };
+        }
+        let label = match self.viewed.borrow().get(path) {
             Some(ViewedState::Viewed) => "[x] ",
             Some(ViewedState::Unviewed) => "[ ] ",
             Some(ViewedState::Dismissed) => "[~] ",
             None => "    ",
-        }
+        };
+        (label, None)
     }
 }
 
@@ -722,6 +778,7 @@ pub(crate) mod cli {
                 crate::cli::WalkthroughCommand::Set {
                     from,
                     file,
+                    replace,
                     agent,
                     head,
                     base,
@@ -744,7 +801,7 @@ pub(crate) mod cli {
                         })?;
                     let pr = pr_by(repo, Arc::clone(&github), head, base, &None, &None)?;
                     let (chapter_num, chapter) =
-                        pr.set_walkthrough(from.as_deref(), manifest, agent.clone())?;
+                        pr.set_walkthrough(from.as_deref(), manifest, agent.clone(), *replace)?;
                     let from_short = &chapter.from_oid[..chapter.from_oid.len().min(7)];
                     let to_short = &chapter.to_oid[..chapter.to_oid.len().min(7)];
                     writeln!(
