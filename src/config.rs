@@ -765,6 +765,8 @@ impl Config {
         config.general.file_header = config_git::file_header(&renderer.options, dir, features);
         let resolved = &mut config.general.diff_renderer;
         resolved.command = renderer.command.clone();
+        resolved.cat_command = renderer.cat_command.clone();
+        resolved.rg_command = renderer.rg_command.clone();
         resolved.color_mode = renderer.color_mode;
         resolved.enabled_features = renderer.enabled_features.clone();
         resolved.git_config = renderer.git_config.clone();
