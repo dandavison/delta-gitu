@@ -342,6 +342,10 @@ pub struct DiffRendererConfig {
     /// by `delta --gitu`; without it, the user's configuration enables none.
     #[serde(skip)]
     pub enabled_features: EnabledFeatures,
+    /// Same as [`Self::enabled_features`], evaluated in `delta cat` mode (where `[delta "cat"]`
+    /// applies) for the file view. When unset, falls back to [`Self::enabled_features`].
+    #[serde(skip)]
+    pub cat_enabled_features: EnabledFeatures,
     /// The git config the renderer reads in the repository at a path, which gitu uses for what it
     /// offers from git config, such as themes. Set by `delta --gitu`; without it, gitu reads the
     /// repository's own.
@@ -487,6 +491,10 @@ impl EnabledFeatures {
 
     pub fn get(&self, dir: &Path) -> Vec<String> {
         self.0.as_ref().map(|ask| ask(dir)).unwrap_or_default()
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.0.is_some()
     }
 }
 
@@ -769,6 +777,7 @@ impl Config {
             rg_command,
             color_mode,
             enabled_features,
+            cat_enabled_features,
             git_config,
             options,
             side_by_side,
@@ -784,6 +793,7 @@ impl Config {
         resolved.rg_command = rg_command.clone();
         resolved.color_mode = *color_mode;
         resolved.enabled_features = enabled_features.clone();
+        resolved.cat_enabled_features = cat_enabled_features.clone();
         resolved.git_config = git_config.clone();
         resolved.options = options.clone();
         resolved.side_by_side = side_by_side.clone();

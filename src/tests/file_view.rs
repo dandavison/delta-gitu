@@ -1187,3 +1187,103 @@ done < "$path"
         "expected workspace comment under cat-rendered line:\n{with_comment}"
     );
 }
+
+#[cfg(unix)]
+fn write_cat_line_numbers_script(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = dir.join("fake-cat-ln.sh");
+    // Simulates `[delta "cat"] line-numbers = false`: only draws line numbers when
+    // DELTA_FEATURES explicitly enables `line-numbers`.
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+name="$2"
+path="$3"
+ln=0
+case " ${DELTA_FEATURES:-} " in
+    *" +line-numbers "*|*" line-numbers "*) ln=1 ;;
+esac
+case " ${DELTA_FEATURES:-} " in
+    *" +-line-numbers "*|*" -line-numbers "*) ln=0 ;;
+esac
+printf '\033]1717;1\033\\\n'
+printf '\033]1717;1;f;;;%s\033\\%s\n' "$name" "$name"
+n=1
+while IFS= read -r line; do
+    if [ "$ln" -eq 1 ]; then
+        printf '\033]1717;1;c;%d;;%s\033\\LN:%d %s\n' "$n" "$name" "$n" "$line"
+    else
+        printf '\033]1717;1;c;%d;;%s\033\\%s\n' "$n" "$name" "$line"
+    fi
+    n=$((n + 1))
+done < "$path"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+#[cfg(unix)]
+#[test]
+fn toggling_line_numbers_on_in_file_view_overrides_cat_mode_config() {
+    let mut ctx = setup_clone!();
+    fs::write(ctx.dir.join("code.rs"), "let a = 1;\nlet b = 2;\n").unwrap();
+    let script = write_cat_line_numbers_script(&ctx.dir);
+
+    let renderer = &mut ctx.config().general.diff_renderer;
+    renderer.cat_command = vec![script.to_string_lossy().into_owned()];
+    renderer.enabled_features =
+        crate::config::EnabledFeatures::new(|_| vec!["line-numbers".into()]);
+    renderer.cat_enabled_features = crate::config::EnabledFeatures::new(|_| vec![]);
+    ctx.resolve_config();
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(&mut app, keys(".code.rs<enter>"));
+    let screen = ctx.redact_buffer();
+    assert!(!screen.contains("LN:1 let a = 1;"), "{screen}");
+
+    ctx.update(&mut app, keys("L"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("line-numbers: on"), "{screen}");
+    assert!(
+        screen.contains("LN:1 let a = 1;"),
+        "expected line numbers after pressing L in file view:\n{screen}"
+    );
+
+    ctx.update(&mut app, keys("L"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("line-numbers: off"), "{screen}");
+    assert!(!screen.contains("LN:1 let a = 1;"), "{screen}");
+}
+
+#[cfg(unix)]
+#[test]
+fn toggling_line_numbers_in_file_view_after_disabling_in_diff_view_turns_them_on() {
+    let mut ctx = setup_clone!();
+    fs::write(ctx.dir.join("code.rs"), "let a = 1;\nlet b = 2;\n").unwrap();
+    let script = write_cat_line_numbers_script(&ctx.dir);
+
+    let renderer = &mut ctx.config().general.diff_renderer;
+    renderer.cat_command = vec![script.to_string_lossy().into_owned()];
+    renderer.enabled_features =
+        crate::config::EnabledFeatures::new(|_| vec!["line-numbers".into()]);
+    renderer.cat_enabled_features = crate::config::EnabledFeatures::new(|_| vec![]);
+    ctx.resolve_config();
+    let mut app = init_app(&mut ctx);
+
+    // Disable line-numbers in diff/status view first (`-line-numbers` in session overlay).
+    ctx.update(&mut app, keys("L"));
+    assert_eq!(&*app.state.features, ["-line-numbers".to_string()]);
+
+    // Open file view where cat mode also has line-numbers off; pressing L should turn them on
+    // with an explicit `line-numbers` entry so DELTA_FEATURES=+line-numbers beats `[delta "cat"]`.
+    ctx.update(&mut app, keys(".code.rs<enter>L"));
+    assert_eq!(&*app.state.features, ["line-numbers".to_string()]);
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("line-numbers: on"), "{screen}");
+    assert!(
+        screen.contains("LN:1 let a = 1;"),
+        "expected line numbers after pressing L in file view:\n{screen}"
+    );
+}
