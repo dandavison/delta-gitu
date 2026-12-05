@@ -12,6 +12,10 @@ pub struct Args {
     /// Open a file directly in the file view.
     pub file: Option<PathBuf>,
 
+    /// Jump to this 1-based line number when opening a file directly in the file view.
+    #[clap(long)]
+    pub line: Option<u32>,
+
     /// Project root directory for workspace threads when opening a file outside a git repository.
     #[clap(long)]
     pub root: Option<PathBuf>,

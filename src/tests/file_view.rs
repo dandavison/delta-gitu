@@ -1188,6 +1188,28 @@ done < "$path"
     );
 }
 
+#[test]
+fn file_arg_with_line_jumps_cursor_to_that_line() {
+    let mut ctx = setup_clone!();
+    commit(&ctx.dir, "lines.txt", "one\ntwo\nthree\nfour\n");
+
+    let args = crate::cli::Args {
+        file: Some(ctx.dir.join("lines.txt")),
+        line: Some(3),
+        ..Default::default()
+    };
+    let _app = ctx.init_app_with_args(ctx.dir.to_path_buf(), args);
+    let screen = ctx.redact_buffer();
+    let cursor_line = screen
+        .lines()
+        .find(|l| l.starts_with('▌'))
+        .unwrap_or_default();
+    assert!(
+        cursor_line.contains("three"),
+        "expected cursor on line 3 ('three'), got:\n{screen}"
+    );
+}
+
 #[cfg(unix)]
 fn write_cat_line_numbers_script(dir: &std::path::Path) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;

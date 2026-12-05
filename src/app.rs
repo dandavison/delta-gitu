@@ -244,7 +244,7 @@ impl App {
                     params,
                     disk_path,
                     display_path,
-                    None,
+                    args.line,
                 )?]
             }
             Some(cli::Commands::Show { ref reference }) => {
