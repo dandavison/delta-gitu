@@ -866,15 +866,17 @@ fn is_enabled_by_config(feature: &str, enabled: &[String]) -> bool {
     enabled.contains(&deltas_name)
 }
 
-/// The features the user's own configuration enables now, by delta's name.
+/// The features the user's own configuration enables now, by delta's name, in the mode of the
+/// active screen (diff mode or `delta cat` mode for the file view).
 pub(crate) fn enabled_by_config(state: &State) -> Vec<String> {
     let dir = state.config_dir();
-    state
-        .config
-        .general
-        .diff_renderer
-        .enabled_features
-        .get(&dir)
+    let renderer = &state.config.general.diff_renderer;
+    if state.screens.last().is_some_and(|s| s.file.is_some())
+        && renderer.cat_enabled_features.is_set()
+    {
+        return renderer.cat_enabled_features.get(&dir);
+    }
+    renderer.enabled_features.get(&dir)
 }
 
 /// Make `key` toggle `feature`, or run the command of that name, at the top
@@ -907,26 +909,26 @@ fn set_feature_key(app: &mut App, feature: &str, key: char) {
     }
 }
 
-/// `features` with `feature` toggled. Its entry enables it, or, if the user's own
-/// configuration enables it (`enabled_by_config`), disables it as `-feature`; the
-/// entry is removed if present, returning to the user's configuration, and
-/// appended if not. Order is otherwise kept, since delta resolves a conflict
-/// between two features in favour of the later one.
+/// `features` with `feature` toggled relative to `enabled_by_config`. Any prior in-session entry
+/// for `feature` (either `feature` or `-feature`) is replaced: if the desired state matches
+/// `enabled_by_config`, no entry is kept (returning to the user's configuration); otherwise
+/// `feature` or `-feature` is appended so `DELTA_FEATURES` overrides git config. Order is
+/// otherwise kept, since delta resolves a conflict between two features in favour of the later
+/// one.
 fn toggled(features: &[String], feature: &str, enabled_by_config: bool) -> Rc<[String]> {
-    let entry = if enabled_by_config {
-        format!("-{feature}")
-    } else {
-        feature.to_owned()
-    };
-    if features.contains(&entry) {
-        return features
-            .iter()
-            .filter(|held| **held != entry)
-            .cloned()
-            .collect();
+    let off = format!("-{feature}");
+    let currently_on = features.iter().any(|held| held == feature)
+        || (enabled_by_config && !features.iter().any(|held| held == &off));
+    let want_on = !currently_on;
+    let mut next: Vec<String> = features
+        .iter()
+        .filter(|held| held.as_str() != feature && held.as_str() != off)
+        .cloned()
+        .collect();
+    if want_on != enabled_by_config {
+        next.push(if want_on { feature.to_owned() } else { off });
     }
-
-    features.iter().cloned().chain([entry]).collect()
+    Rc::from(next)
 }
 
 /// Name the commit under the cursor as the one [`App::pick_commit`] was after.
