@@ -1405,4 +1405,27 @@ mod tests {
         assert!(error.contains("[delta]"), "{error}");
         assert!(error.contains("delta tui --migrate-old-config"), "{error}");
     }
+
+    #[test]
+    fn resolved_preserves_cat_and_rg_commands() {
+        let dir = temp_dir::TempDir::new().unwrap();
+        let toml_path = dir.path().join("config.toml");
+        std::fs::write(&toml_path, "").unwrap();
+        let mut config = super::init_config_from(toml_path).unwrap();
+        config.general.diff_renderer.command = vec!["delta".into()];
+        config.general.diff_renderer.cat_command =
+            vec!["delta".into(), "--paging=never".into(), "cat".into()];
+        config.general.diff_renderer.rg_command = vec!["delta".into(), "rgi".into()];
+
+        let resolved = config.resolved(dir.path(), None).unwrap();
+        assert_eq!(resolved.general.diff_renderer.command, vec!["delta"]);
+        assert_eq!(
+            resolved.general.diff_renderer.cat_command,
+            vec!["delta", "--paging=never", "cat"]
+        );
+        assert_eq!(
+            resolved.general.diff_renderer.rg_command,
+            vec!["delta", "rgi"]
+        );
+    }
 }
