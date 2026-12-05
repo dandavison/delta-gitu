@@ -999,8 +999,9 @@ impl LocalBackend {
         Ok((chapter_num, stored))
     }
 
-    /// Record a live progress update for an agent writing a walkthrough.
-    pub fn walkthrough_progress(&self, body: &str, agent: Option<&str>) -> Res<()> {
+    /// Record a live progress update for an agent working on the review (e.g. a review or
+    /// walkthrough). Preserves the active request's label if one exists, otherwise uses `"agent"`.
+    pub fn review_progress(&self, body: &str, agent: Option<&str>) -> Res<()> {
         let trimmed = body.trim();
         if trimmed.is_empty() {
             return Err(Error::LocalPr(
@@ -1008,7 +1009,14 @@ impl LocalBackend {
             ));
         }
         self.store.update(|file| {
-            set_pr_progress(&mut file.messages, "walkthrough", trimmed, agent);
+            set_pr_progress(&mut file.messages, "agent", trimmed, agent);
+        })
+    }
+
+    /// Mark active PR-wide progress done and clear the bottom status bar.
+    pub fn finish_review_progress(&self) -> Res<()> {
+        self.store.update(|file| {
+            finish_pr_messages(&mut file.messages);
         })
     }
 
@@ -3481,30 +3489,41 @@ pub(crate) fn wait_for_messages(
 /// local-only, in `thread`, or in any thread for a message about the whole PR. The agent's name
 /// is left for the agent to fill in.
 fn answer_markdown(head: &str, base: &str, thread: Option<&str>, to: Option<&str>) -> String {
-    let (what, thread) = match thread {
-        Some(thread) => ("reply in the thread", thread),
-        None => (
-            "reply in the thread of each comment you answer",
-            "<thread-id>",
-        ),
-    };
     let agent_name = to.unwrap_or("<your-name>");
-    format!(
-        "\nWhile you work, show your progress in the thread at each step, not only at the start, \
-         with what you have done so far, and what you are doing now, on stdin. Each progress \
-         replaces the last, and your reply replaces it:\n\n\
-         ```sh\n\
-         delta tui threads progress {thread} --head {head} --base {base} --agent {agent_name} <<'EOF'\n\
-         🤖 <your progress>\n\
-         EOF\n\
-         ```\n\
-         \nTo answer, {what}, local-only, with the reply on stdin:\n\n\
-         ```sh\n\
-         delta tui threads reply {thread} --head {head} --base {base} --local --agent {agent_name} <<'EOF'\n\
-         🤖 <your reply>\n\
-         EOF\n\
-         ```\n"
-    )
+    match thread {
+        Some(thread) => format!(
+            "\nWhile you work, show your progress in the thread at each step, not only at the \
+             start, with what you have done so far, and what you are doing now, on stdin. Each \
+             progress replaces the last, and your reply replaces it:\n\n\
+             ```sh\n\
+             delta tui threads progress {thread} --head {head} --base {base} --agent {agent_name} <<'EOF'\n\
+             🤖 <your progress>\n\
+             EOF\n\
+             ```\n\
+             \nTo answer, reply in the thread, local-only, with the reply on stdin:\n\n\
+             ```sh\n\
+             delta tui threads reply {thread} --head {head} --base {base} --local --agent {agent_name} <<'EOF'\n\
+             🤖 <your reply>\n\
+             EOF\n\
+             ```\n"
+        ),
+        None => format!(
+            "\nWhile you work, show your progress in the PR status bar at each step:\n\n\
+             ```sh\n\
+             delta tui review progress --head {head} --base {base} --agent {agent_name} \"<your progress>\"\n\
+             ```\n\
+             \nWhen finished, clear the status bar (`review walkthrough set` clears it automatically):\n\n\
+             ```sh\n\
+             delta tui review progress --done --head {head} --base {base}\n\
+             ```\n\
+             \nTo answer an existing thread, reply local-only with the reply on stdin:\n\n\
+             ```sh\n\
+             delta tui threads reply <thread-id> --head {head} --base {base} --local --agent {agent_name} <<'EOF'\n\
+             🤖 <your reply>\n\
+             EOF\n\
+             ```\n"
+        ),
+    }
 }
 
 /// Why a line comment can't be posted to GitHub, as GitHub takes a comment only on a line in its

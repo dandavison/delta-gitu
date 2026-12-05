@@ -776,12 +776,18 @@ pub(crate) mod cli {
                     writeln!(out, "Cleared {removed} walkthrough chapter(s)")
                         .map_err(|e| Error::LocalPr(format!("Couldn't print the result: {e}")))
                 }
-                crate::cli::WalkthroughCommand::Progress {
-                    message,
-                    agent,
-                    head,
-                    base,
-                } => {
+            },
+            ReviewCommand::Progress {
+                message,
+                done,
+                agent,
+                head,
+                base,
+            } => {
+                let pr = pr_by(repo, Arc::clone(&github), head, base, &None, &None)?;
+                if *done {
+                    pr.finish_review_progress()
+                } else {
                     let body = match message {
                         Some(msg) => msg.clone(),
                         None => {
@@ -792,10 +798,9 @@ pub(crate) mod cli {
                             buf
                         }
                     };
-                    let pr = pr_by(repo, Arc::clone(&github), head, base, &None, &None)?;
-                    pr.walkthrough_progress(&body, agent.as_deref())
+                    pr.review_progress(&body, agent.as_deref())
                 }
-            },
+            }
         }
     }
 

@@ -1120,11 +1120,11 @@ impl OpTrait for ToggleLocalOnly {
 const BUILTIN_PROMPTS: [(&str, &str); 2] = [
     (
         "walkthrough",
-        "Write a guided walkthrough of {range} using `delta tui review walkthrough set`. While you work, post brief status updates with `delta tui review walkthrough progress \"...\"`. Start with a gentle overview of why the change exists, order steps by narrative flow, keep each step's explanation short and lucid (1-2 plain sentences — explain the idea, don't list every symbol visible in the diff), orient the reader in the call graph, and cover every +/- line exactly once.",
+        "Write a guided walkthrough of {range} using `delta tui review walkthrough set`. While you work, post brief status updates with `delta tui review progress \"...\"`. Start with a gentle overview of why the change exists, order steps by narrative flow, keep each step's explanation short and lucid (1-2 plain sentences — explain the idea, don't list every symbol visible in the diff), orient the reader in the call graph, and cover every +/- line exactly once.",
     ),
     (
         "review",
-        "Review {range} and leave review comments on the diff using `delta tui threads comment`.",
+        "Review {range} and leave review comments on the diff using `delta tui threads comment`. While you work, post brief status updates with `delta tui review progress \"...\"`, and clear the status with `delta tui review progress --done` when finished.",
     ),
 ];
 

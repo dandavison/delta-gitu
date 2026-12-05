@@ -228,6 +228,15 @@ EOF
 Each progress replaces the last, and your reply replaces it, so the person sees one comment that
 grows into your answer. Give the same `--agent` to `threads progress` and `threads reply`.
 
+For a whole-PR message that does not target a single thread (such as `@/review`, `@/walkthrough`,
+or a general PR question), show your progress in the PR status bar at each step, and clear it with
+`--done` when finished (`review walkthrough set` clears it automatically):
+
+```sh
+delta tui review progress --agent <your-name> "Reading changed files..."
+delta tui review progress --done
+```
+
 Then run `delta tui threads listen` again. A message sent while you work
 is kept, and the next listen prints it at once. Each message is printed only once, so run one
 listen at a time for each branch.
@@ -326,7 +335,6 @@ twice, the command refuses and prints the exact `path: old/new lines` to fix.
    ```sh
    delta tui review walkthrough show
    delta tui review walkthrough show --format json
-   delta tui review walkthrough progress --agent <your-name> "Reading changed files..."
    delta tui review walkthrough clear
    ```
 

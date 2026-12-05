@@ -387,6 +387,23 @@ pub enum ReviewCommand {
         #[clap(subcommand)]
         command: WalkthroughCommand,
     },
+    /// Report live progress on the review (e.g. while writing a review or walkthrough), or clear
+    /// it with --done. Reads stdin when no message is given.
+    Progress {
+        /// Progress text; reads stdin when omitted.
+        #[clap(conflicts_with = "done")]
+        message: Option<String>,
+        /// Mark the active progress done and clear the status bar.
+        #[clap(long)]
+        done: bool,
+        /// The name of the agent reporting progress.
+        #[clap(long)]
+        agent: Option<String>,
+        #[clap(long)]
+        head: Option<String>,
+        #[clap(long)]
+        base: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -422,19 +439,6 @@ pub enum WalkthroughCommand {
         /// Remove only the chapter with this id.
         #[clap(long)]
         id: Option<String>,
-        #[clap(long)]
-        head: Option<String>,
-        #[clap(long)]
-        base: Option<String>,
-    },
-    /// Report live progress while an agent is writing a walkthrough (reads stdin if no message is
-    /// given).
-    Progress {
-        /// Progress text; reads stdin when omitted.
-        message: Option<String>,
-        /// The name of the agent reporting progress.
-        #[clap(long)]
-        agent: Option<String>,
         #[clap(long)]
         head: Option<String>,
         #[clap(long)]
