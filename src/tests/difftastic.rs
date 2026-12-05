@@ -281,12 +281,14 @@ fn difftastic_streams_first_files_before_later_files_finish() {
     fs::write(ctx.dir.join("z.rs"), new).unwrap();
     let json = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/tests/fixtures/difftastic/optional-field/difft.json");
+    let gate = ctx.dir.join(".git/release-z");
     ctx.config().general.difftastic.command = [
         "sh",
         "-c",
         &format!(
-            "case \"$2\" in */z.rs) sleep 3 ;; esac; cat '{}'",
-            json.display()
+            "case \"$2\" in */z.rs|*\\\\z.rs) i=0; while [ ! -f '{}' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done ;; esac; cat '{}'",
+            sh_path(&gate),
+            sh_path(&json)
         ),
         "difft",
     ]
@@ -302,17 +304,28 @@ fn difftastic_streams_first_files_before_later_files_finish() {
     let started = Instant::now();
     let mut app = ctx.init_app_streaming_as_pager_of(&["git", "diff"]);
 
+    // Wait for the first files to arrive on screen while z.rs is still blocked on `gate`.
+    let screen = loop {
+        let screen = ctx.redact_buffer();
+        if screen.contains("a01.rs") {
+            break screen;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "first screen never showed a01.rs: {screen}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        app.update(&mut ctx.term, None).unwrap();
+    };
     assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "first screen waited for slow z.rs: {:?}",
-        started.elapsed()
+        app.screen().is_drawing(),
+        "expected z.rs to still be running before gate is released"
     );
-    let screen = ctx.redact_buffer();
-    assert!(screen.contains("a01.rs"), "{screen}");
     assert!(screen.contains("pub lhs_name: Option<String>,"), "{screen}");
     assert!(!screen.contains("pub lhs_name: String,"), "{screen}");
 
-    // Once the slow file finishes, it arrives in the view.
+    // Release the slow file and verify it arrives in the view.
+    fs::write(&gate, "").unwrap();
     let wait = Instant::now();
     while app.screen().is_drawing() {
         assert!(wait.elapsed() < Duration::from_secs(10), "never finished");
