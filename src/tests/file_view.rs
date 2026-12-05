@@ -1165,6 +1165,7 @@ done < "$path"
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
 
     ctx.config().general.diff_renderer.cat_command = vec![script.to_string_lossy().into_owned()];
+    ctx.resolve_config();
     let mut app = init_app(&mut ctx);
 
     ctx.update(&mut app, keys(".code.rs<enter>"));

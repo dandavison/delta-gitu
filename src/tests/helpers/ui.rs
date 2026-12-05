@@ -88,6 +88,13 @@ impl TestContext {
         self.init_app_at_path(self.dir.to_path_buf())
     }
 
+    /// Resolve `self.config` through [`Config::resolved`], matching the real `gitu::run` startup
+    /// path. Call after configuring host-supplied `diff_renderer` fields to verify they survive
+    /// config resolution.
+    pub fn resolve_config(&mut self) {
+        self.config = Arc::new(self.config.resolved(&self.dir, None).unwrap());
+    }
+
     pub fn init_app_at_path(&mut self, path: PathBuf) -> App {
         self.init_app_with_args(path, Args::default())
     }

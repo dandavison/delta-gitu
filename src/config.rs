@@ -763,15 +763,30 @@ impl Config {
         let git = config_git::read(&renderer.options, dir, features, &defaults)?;
         let mut config = build(self.file.clone(), Figment::from(Serialized::defaults(git)))?;
         config.general.file_header = config_git::file_header(&renderer.options, dir, features);
+        let DiffRendererConfig {
+            command,
+            cat_command,
+            rg_command,
+            color_mode,
+            enabled_features,
+            git_config,
+            options,
+            side_by_side,
+            // Config-file / git-config fields are already populated by `build()`.
+            features: _,
+            feature_keys: _,
+            theme: _,
+            builtin_themes: _,
+        } = renderer;
         let resolved = &mut config.general.diff_renderer;
-        resolved.command = renderer.command.clone();
-        resolved.cat_command = renderer.cat_command.clone();
-        resolved.rg_command = renderer.rg_command.clone();
-        resolved.color_mode = renderer.color_mode;
-        resolved.enabled_features = renderer.enabled_features.clone();
-        resolved.git_config = renderer.git_config.clone();
-        resolved.options = renderer.options.clone();
-        resolved.side_by_side = renderer.side_by_side.clone();
+        resolved.command = command.clone();
+        resolved.cat_command = cat_command.clone();
+        resolved.rg_command = rg_command.clone();
+        resolved.color_mode = *color_mode;
+        resolved.enabled_features = enabled_features.clone();
+        resolved.git_config = git_config.clone();
+        resolved.options = options.clone();
+        resolved.side_by_side = side_by_side.clone();
         config.general.markdown_renderer = self.general.markdown_renderer.resolved(dir, features);
         Ok(config)
     }

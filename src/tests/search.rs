@@ -255,6 +255,7 @@ fn comma_runs_rg_command_in_workspace_root() {
         "-c".into(),
         "(pwd -W 2>/dev/null || pwd) > rg-ran".into(),
     ];
+    ctx.resolve_config();
     let mut app = ctx.init_app();
     ctx.update(&mut app, keys(","));
     assert!(
