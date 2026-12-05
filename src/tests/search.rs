@@ -250,11 +250,24 @@ fn comma_errors_when_rg_command_is_not_configured() {
 fn comma_runs_rg_command_in_workspace_root() {
     let mut ctx = setup_clone!();
     let marker = ctx.dir.join("rg-ran");
-    ctx.config().general.diff_renderer.rg_command = vec![
-        "sh".into(),
-        "-c".into(),
-        format!("pwd > {}", marker.display()),
-    ];
+    #[cfg(windows)]
+    {
+        ctx.config().general.diff_renderer.rg_command = vec![
+            "cmd".into(),
+            "/C".into(),
+            format!("cd > \"{}\"", marker.display()),
+        ];
+    }
+    #[cfg(not(windows))]
+    {
+        ctx.config().general.diff_renderer.rg_command = vec![
+            "sh".into(),
+            "-c".into(),
+            "pwd > \"$1\"".into(),
+            "_".into(),
+            marker.to_string_lossy().into_owned(),
+        ];
+    }
     let mut app = ctx.init_app();
     ctx.update(&mut app, keys(","));
     assert!(marker.exists(), "expected rg_command to run");
