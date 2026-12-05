@@ -14,7 +14,7 @@ fn review_cli(
     use clap::Parser;
     let is_pr_sub = matches!(
         args.first().copied(),
-        Some("sync" | "fetch" | "move" | "walkthrough")
+        Some("sync" | "fetch" | "move" | "walkthrough" | "progress")
     );
     let sub = if is_pr_sub { "review" } else { "threads" };
     let parsed = crate::cli::Args::try_parse_from(["gitu", sub].iter().chain(args))
@@ -728,9 +728,9 @@ fn bb_with_pr_number_checks_out_github_pr() {
     );
 }
 
-/// Requesting a walkthrough via `@@` shows a queued status bar at the bottom of the screen,
-/// switches to pulsing progress when the agent posts `review walkthrough progress`, and clears
-/// once `review walkthrough set` finishes.
+/// Requesting a walkthrough via `@/walkthrough` shows a queued status bar at the bottom of the
+/// screen, switches to pulsing progress when the agent posts `review progress`, and clears once
+/// `review walkthrough set` finishes.
 #[test]
 fn walkthrough_request_shows_bottom_agent_status_and_progress_until_set() {
     let mut ctx = setup_clone!();
@@ -750,7 +750,7 @@ fn walkthrough_request_shows_bottom_agent_status_and_progress_until_set() {
 
     review_cli(
         &ctx.dir,
-        &["walkthrough", "progress", "--agent", "claude"],
+        &["progress", "--agent", "claude"],
         "Reading 2 changed files...\n",
     )
     .unwrap();
@@ -797,6 +797,51 @@ fn walkthrough_request_shows_bottom_agent_status_and_progress_until_set() {
     assert!(
         !done.contains("waiting for agent"),
         "queued bar should clear once walkthrough is set:\n{done}"
+    );
+}
+
+/// Requesting a review via `@/review` shows a queued status bar, updates with `review progress`,
+/// and clears on `review progress --done`.
+#[test]
+fn review_request_shows_bottom_agent_status_and_clears_on_progress_done() {
+    let mut ctx = setup_clone!();
+    local_pr::setup(&mut ctx);
+    let mut app = local_pr::init_app(&mut ctx);
+
+    ctx.update(&mut app, keys("RRgg@/review<enter>"));
+    let queued = ctx.redact_buffer();
+    assert!(
+        queued.contains("review: waiting for agent"),
+        "expected queued bottom status bar:\n{queued}"
+    );
+
+    review_cli(
+        &ctx.dir,
+        &["progress", "--agent", "claude", "Checking diff..."],
+        "",
+    )
+    .unwrap();
+    ctx.update(&mut app, keys("gr"));
+    let working = ctx.redact_buffer();
+    assert!(
+        working.contains("review: Checking diff..."),
+        "expected live review progress in bottom status bar:\n{working}"
+    );
+    assert!(
+        app.screen().threads.as_ref().unwrap().pulsing.get(),
+        "active review progress should pulse the bottom status bar"
+    );
+
+    review_cli(&ctx.dir, &["progress", "--done"], "").unwrap();
+    ctx.update(&mut app, keys("gr"));
+    let done = ctx.redact_buffer();
+    assert!(
+        !done.contains("Checking diff..."),
+        "progress bar should clear on --done:\n{done}"
+    );
+    assert!(
+        !done.contains("waiting for agent"),
+        "queued bar should clear on --done:\n{done}"
     );
 }
 
