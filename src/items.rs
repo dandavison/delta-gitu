@@ -545,15 +545,20 @@ pub(crate) fn rendered_file_hunk_items(
     let mut last_content: Option<(usize, usize, usize)> = None;
     let mut last_hunk: Option<(usize, usize)> = None;
     let mut decoration: Vec<RenderedRow> = Vec::new();
+    let mut blank: Option<RenderedRow> = None;
+    let mut blank_by_hunk: HashMap<(usize, usize), RenderedRow> = HashMap::new();
 
     for line in &parsed.lines {
         let Some(first) = line.records.first() else {
             last_content = None;
-            if last_hunk.is_some() && !line.text.trim().is_empty() {
+            let is_blank = line.text.trim().is_empty();
+            blank = is_blank.then(|| rendered_spans(line));
+            if !is_blank && last_hunk.is_some() {
                 decoration.push(rendered_spans(line));
             }
             continue;
         };
+        let blank_above = blank.take();
         if !matches!(
             first.kind,
             LineKind::Context | LineKind::Added | LineKind::Deleted
@@ -570,6 +575,9 @@ pub(crate) fn rendered_file_hunk_items(
                 }
                 last_hunk = index.hunk(first);
                 if let Some(key) = last_hunk {
+                    if let Some(row) = blank_above {
+                        blank_by_hunk.entry(key).or_insert(row);
+                    }
                     headers_by_hunk
                         .entry(key)
                         .or_default()
@@ -663,6 +671,16 @@ pub(crate) fn rendered_file_hunk_items(
             .remove(&(file_i, hunk_i))
             .unwrap_or_default()
             .into_iter();
+        if let Some(row) = blank_by_hunk.remove(&(file_i, hunk_i)) {
+            items.push(Item {
+                id: hunk_hash,
+                depth: depth + 1,
+                unselectable: true,
+                decorates_next: true,
+                rendered: Some(Rc::new(row)),
+                ..Default::default()
+            });
+        }
         items.push(Item {
             id: hunk_hash,
             depth: depth + 1,
@@ -2047,6 +2065,63 @@ mod tests {
                 row(1, true, "@@ 1"),
                 row(2, false, " keep"),
                 row(2, true, "+added"),
+            ]
+        );
+    }
+
+    #[test]
+    fn rendered_file_hunk_items_keeps_blank_rows_above_hunk_headers() {
+        let diff = diff_from(
+            "diff --git a/f.rs b/f.rs\n\
+             index 1..2 100644\n\
+             --- a/f.rs\n\
+             +++ b/f.rs\n\
+             @@ -1 +1,2 @@\n\
+             \x20keep\n\
+             +added\n\
+             @@ -10 +11,2 @@\n\
+             \x20keep\n\
+             +again\n",
+        );
+        let rendered = "\x1b]1717;1\x1b\\\n\
+             \x1b]1717;1;f;;;f.rs\x1b\\f.rs\n\
+             \n\
+             \x1b]1717;1;h;1;;f.rs\x1b\\@@ 1\n\
+             \x1b]1717;1;c;1;;f.rs\x1b\\ keep\n\
+             \x1b]1717;1;a;2;;f.rs\x1b\\+added\n\
+             \n\
+             \x1b]1717;1;h;11;;f.rs\x1b\\@@ 11\n\
+             \x1b]1717;1;c;11;;f.rs\x1b\\ keep\n\
+             \x1b]1717;1;a;12;;f.rs\x1b\\+again\n";
+
+        let items = rendered_file_hunk_items(&diff, 0, HashMap::new(), rendered, 0, false);
+
+        let rows: Vec<(usize, bool, bool, String)> = items
+            .iter()
+            .map(|item| {
+                let text = item
+                    .rendered
+                    .iter()
+                    .flat_map(|row| row.iter())
+                    .map(|(text, _)| text.as_str())
+                    .collect();
+                (item.depth, !item.unselectable, item.decorates_next, text)
+            })
+            .collect();
+        let row = |depth, selectable, decorates_next, text: &str| {
+            (depth, selectable, decorates_next, text.to_string())
+        };
+        assert_eq!(
+            rows,
+            [
+                row(1, false, true, ""),
+                row(1, true, false, "@@ 1"),
+                row(2, false, false, " keep"),
+                row(2, true, false, "+added"),
+                row(1, false, true, ""),
+                row(1, true, false, "@@ 11"),
+                row(2, false, false, " keep"),
+                row(2, true, false, "+again"),
             ]
         );
     }
