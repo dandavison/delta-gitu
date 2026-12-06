@@ -855,7 +855,9 @@ impl LocalBackend {
             let pushable = match (thread.subject, thread.exact_line()) {
                 (Subject::Line, Some(line)) => self.in_diff(&thread.path, line)?,
                 (Subject::Line, None) | (Subject::File, _) => self.file_in_diff(&thread.path)?,
-                (Subject::Review | Subject::Walkthrough | Subject::PrBody, _) => true,
+                (Subject::Review | Subject::Walkthrough | Subject::PrBody | Subject::Commit, _) => {
+                    true
+                }
             };
             if !pushable {
                 ids.insert(thread.id.clone());
@@ -1154,7 +1156,7 @@ impl LocalBackend {
                 }
             } else if matches!(
                 thread.subject,
-                Subject::File | Subject::Review | Subject::Walkthrough
+                Subject::File | Subject::Review | Subject::Walkthrough | Subject::Commit
             ) || anchor.text.is_empty()
             {
                 // A thread on a whole file has no line, nor one fetched from GitHub already
@@ -1189,6 +1191,7 @@ impl LocalBackend {
                 deleted_on_github: thread.github.is_some()
                     && !thread.comments.is_empty()
                     && thread.comments.iter().all(|c| local(&c.review)),
+                commit_subject: None,
                 comments: thread
                     .comments
                     .iter()
@@ -1413,6 +1416,7 @@ impl LocalBackend {
                     text: vec![],
                     before: vec![],
                     after: vec![],
+                    commit_anchor: None,
                 },
                 Some((Side::New, n)) => {
                     let head = commit(&pr.head_oid, &self.head, "head")?;
@@ -1442,6 +1446,7 @@ impl LocalBackend {
                     text: vec![],
                     before: vec![],
                     after: vec![],
+                    commit_anchor: None,
                 },
             };
             anchors.insert(thread.id.clone(), anchor);
@@ -1739,7 +1744,7 @@ impl LocalBackend {
         {
             if matches!(
                 thread.subject,
-                Subject::Review | Subject::Walkthrough | Subject::PrBody
+                Subject::Review | Subject::Walkthrough | Subject::PrBody | Subject::Commit
             ) {
                 return Err(Error::LocalPr(
                     "Not moved to the draft review: this thread is always local-only".to_owned(),
@@ -2928,6 +2933,7 @@ impl ThreadsBackend for LocalBackend {
             text: vec![],
             before: vec![],
             after: vec![],
+            commit_anchor: None,
         };
         let unplaceable = self.local.is_none() && !self.file_in_diff(path)?;
         let local = self.local.unwrap_or(unplaceable);
@@ -2960,6 +2966,7 @@ impl ThreadsBackend for LocalBackend {
             text: vec![],
             before: vec![],
             after: vec![],
+            commit_anchor: None,
         };
         // Whole-review threads are always local-only: GitHub has no threaded PR-level comments.
         self.add_comment(body, true, |threads, comment| {
@@ -3011,6 +3018,7 @@ impl ThreadsBackend for LocalBackend {
             text: quote_lines,
             before: vec![],
             after: vec![],
+            commit_anchor: None,
         };
         self.add_comment(body, true, |threads, comment| {
             threads.push(StoredThread {
@@ -3052,6 +3060,7 @@ impl ThreadsBackend for LocalBackend {
                 text: vec![],
                 before: vec![],
                 after: vec![],
+                commit_anchor: None,
             },
         };
         self.add_comment(body, true, |threads, comment| {

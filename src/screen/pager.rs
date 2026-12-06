@@ -64,11 +64,16 @@ fn create_decorated(
     let workspace = if decorate.is_none() && config.general.experimental {
         if let Some(repo) = repo.as_deref() {
             if repo.workdir().is_some()
-                && source
-                    .git_command()
-                    .is_some_and(|git| git.borrow().is_workdir_diff(repo))
+                && let Some(git) = source.git_command()
             {
-                Some(crate::ops::pr::open_workspace_threads(repo)?)
+                let git = git.borrow();
+                if git.is_workdir_diff(repo) {
+                    Some(crate::ops::pr::open_workspace_threads(repo)?)
+                } else if git.is_commit_view() {
+                    Some(crate::ops::pr::open_commit_threads(repo, git.is_log())?)
+                } else {
+                    None
+                }
             } else {
                 None
             }

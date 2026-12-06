@@ -1912,7 +1912,6 @@ impl Screen {
         None
     }
 
-    #[cfg(test)]
     pub(crate) fn items(&self) -> &[Item] {
         &self.items
     }

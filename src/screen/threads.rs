@@ -153,6 +153,7 @@ pub(crate) fn with_threads(
     let mut lines: HashMap<(String, Side, u32), usize> = HashMap::new();
     let mut files: HashMap<String, usize> = HashMap::new();
     let mut walkthrough_anchors: HashMap<String, usize> = HashMap::new();
+    let mut commit_anchors: HashMap<String, usize> = HashMap::new();
     let mut path_of: HashMap<(usize, usize), Option<String>> = HashMap::new();
     let mut unstaged_paths: HashSet<String> = HashSet::new();
     let mut hunk_lines: HashMap<(usize, usize, usize), NumberedLines> = HashMap::new();
@@ -169,6 +170,7 @@ pub(crate) fn with_threads(
     }
     let mut last_line: Option<LineRow> = None;
     let mut last_walkthrough: Option<(String, usize)> = None;
+    let mut last_commit: Option<(String, usize)> = None;
     for (i, item) in items.iter().enumerate() {
         // Advance a walkthrough chapter/step anchor past its immediately following prose box rows
         // (unselectable rows nested under the header) so threads appear below the prose card.
@@ -178,6 +180,16 @@ pub(crate) fn with_threads(
                 continue;
             }
             last_walkthrough = None;
+        }
+        // Advance a commit anchor past its immediately following commit header/message rows
+        // (unselectable rows nested one level under the commit row) so commit threads appear
+        // below the commit message rather than splitting the commit header.
+        if let Some((oid, body_depth)) = &last_commit {
+            if item.unselectable && item.depth == *body_depth {
+                commit_anchors.insert(oid.clone(), i);
+                continue;
+            }
+            last_commit = None;
         }
         // A row nested under a line's row, as the rest of a line the renderer draws on more rows,
         // is part of the line, so that a thread on the line goes after it.
@@ -195,6 +207,11 @@ pub(crate) fn with_threads(
             continue;
         }
         last_line = None;
+        if let ItemData::Commit { oid, .. } = &item.data {
+            commit_anchors.entry(oid.clone()).or_insert(i);
+            last_commit = Some((oid.clone(), item.depth + 1));
+            continue;
+        }
         if let ItemData::Header(crate::item_data::SectionHeader::Walkthrough {
             chapter_id,
             step,
@@ -274,8 +291,20 @@ pub(crate) fn with_threads(
     let mut review_threads: Vec<&Thread> = Vec::new();
     let mut pr_body_header_threads: Vec<&Thread> = Vec::new();
     let mut pr_body_line_threads: HashMap<u32, Vec<&Thread>> = HashMap::new();
+    let mut unattached_commit_threads: Vec<&Thread> = Vec::new();
     let mut under: HashMap<usize, Vec<&Thread>> = HashMap::new();
     for thread in threads.iter() {
+        if pr.commits_only && thread.subject != pr::Subject::Commit {
+            continue;
+        }
+        if thread.subject == pr::Subject::Commit {
+            if let Some(&i) = commit_anchors.get(&thread.path) {
+                under.entry(i).or_default().push(thread);
+            } else if pr.show_unattached_commits && pr.is_unattached_commit(&thread.id) {
+                unattached_commit_threads.push(thread);
+            }
+            continue;
+        }
         if thread.subject == pr::Subject::Review {
             review_threads.push(thread);
             continue;
@@ -315,6 +344,7 @@ pub(crate) fn with_threads(
         }) => walkthrough_anchors
             .get(&crate::threads::walkthrough_thread_path(chapter_id, *step))
             .map(|&i| (i, None)),
+        Some(EditorTarget::Commit { oid }) => commit_anchors.get(oid).map(|&i| (i, None)),
         _ => None,
     };
 
@@ -451,6 +481,7 @@ pub(crate) fn with_threads(
                     pulses.contains_key(&thread.id),
                     in_thread,
                     &mut md,
+                    false,
                 )));
             }
             if let Some(editor) = editor
@@ -526,6 +557,7 @@ pub(crate) fn with_threads(
                                     pulses.contains_key(&thread.id),
                                     in_thread,
                                     &mut md,
+                                    false,
                                 )));
                             }
                         }
@@ -558,6 +590,7 @@ pub(crate) fn with_threads(
                             pulses.contains_key(&thread.id),
                             in_thread,
                             &mut md,
+                            false,
                         )));
                     }
                 }
@@ -573,7 +606,8 @@ pub(crate) fn with_threads(
                 | EditorTarget::File { .. }
                 | EditorTarget::Review
                 | EditorTarget::Walkthrough { .. }
-                | EditorTarget::PrBody { .. } => false,
+                | EditorTarget::PrBody { .. }
+                | EditorTarget::Commit { .. } => false,
             });
             out.extend(thread_rows(
                 thread,
@@ -586,6 +620,7 @@ pub(crate) fn with_threads(
                 pulses.contains_key(&thread.id),
                 in_thread,
                 &mut md,
+                false,
             ));
         }
         if let Some(editor) = editor
@@ -629,12 +664,47 @@ pub(crate) fn with_threads(
             ..Default::default()
         });
     }
+    if !unattached_commit_threads.is_empty() {
+        let panel = layout.panel(None, None);
+        for thread in &unattached_commit_threads {
+            let in_thread = editor.as_mut().filter(|editor| match &editor.target {
+                EditorTarget::Reply { thread_id } | EditorTarget::Edit { thread_id, .. } => {
+                    *thread_id == thread.id
+                }
+                EditorTarget::Line { .. }
+                | EditorTarget::File { .. }
+                | EditorTarget::Review
+                | EditorTarget::Walkthrough { .. }
+                | EditorTarget::PrBody { .. }
+                | EditorTarget::Commit { .. } => false,
+            });
+            out.extend(thread_rows(
+                thread,
+                0,
+                false,
+                false,
+                panel,
+                options,
+                &decoration(thread),
+                pulses.contains_key(&thread.id),
+                in_thread,
+                &mut md,
+                true,
+            ));
+        }
+        out.push(Item {
+            unselectable: true,
+            rendered: Some(Rc::new(vec![])),
+            ..Default::default()
+        });
+    }
     for (i, item) in items.into_iter().enumerate() {
         let threads = under.remove(&i).unwrap_or_default();
         let split = hunk_of.get(&i).and_then(|hunk| split.get(hunk)).copied();
-        // Under a file's header a thread is a level down; under a line, beside it.
+        // Under a file's header or commit row a thread is a level down; under a line, beside it.
         let depth = match item.data {
             ItemData::Delta { .. }
+            | ItemData::Commit { .. }
             | ItemData::Header(crate::item_data::SectionHeader::Walkthrough { .. }) => {
                 item.depth + 1
             }
@@ -653,7 +723,8 @@ pub(crate) fn with_threads(
                 | EditorTarget::File { .. }
                 | EditorTarget::Review
                 | EditorTarget::Walkthrough { .. }
-                | EditorTarget::PrBody { .. } => false,
+                | EditorTarget::PrBody { .. }
+                | EditorTarget::Commit { .. } => false,
             });
             out.extend(thread_rows(
                 thread,
@@ -667,6 +738,7 @@ pub(crate) fn with_threads(
                 pulses.contains_key(&thread.id),
                 in_thread,
                 &mut md,
+                false,
             ));
         }
         if let (Some((_, side)), Some(editor)) =
@@ -717,7 +789,10 @@ fn not_in_diff(
     for thread in threads {
         if matches!(
             thread.subject,
-            pr::Subject::Review | pr::Subject::Walkthrough | pr::Subject::PrBody
+            pr::Subject::Review
+                | pr::Subject::Walkthrough
+                | pr::Subject::PrBody
+                | pr::Subject::Commit
         ) {
             continue;
         }
@@ -1163,6 +1238,7 @@ fn thread_rows(
     pulsing: bool,
     mut editor: Option<&mut CommentEditor>,
     md: &mut MarkdownContext<'_>,
+    unattached_commit: bool,
 ) -> Vec<Item> {
     if thread.comments.is_empty() {
         return vec![];
@@ -1172,6 +1248,17 @@ fn thread_rows(
         None if thread.subject == pr::Subject::Review => notes.push("review".to_owned()),
         None if thread.subject == pr::Subject::Walkthrough => notes.push("walkthrough".to_owned()),
         None if thread.subject == pr::Subject::PrBody => notes.push("PR description".to_owned()),
+        None if thread.subject == pr::Subject::Commit => {
+            if unattached_commit {
+                let short = &thread.path[..thread.path.len().min(7)];
+                match thread.commit_subject.as_deref().filter(|s| !s.is_empty()) {
+                    Some(subj) => notes.push(format!("unattached commit {short} \"{subj}\"")),
+                    None => notes.push(format!("unattached commit {short}")),
+                }
+            } else {
+                notes.push("commit".to_owned());
+            }
+        }
         None if thread.subject == pr::Subject::File => notes.push("file".to_owned()),
         None => notes.push("outdated".to_owned()),
         Some((side, n)) if !on_line => notes.push(match side {
@@ -1181,7 +1268,11 @@ fn thread_rows(
         Some(_) => {}
     }
     if thread.anchor_changed {
-        notes.push("anchor changed".to_owned());
+        notes.push(if thread.subject == pr::Subject::Commit {
+            "commit changed".to_owned()
+        } else {
+            "anchor changed".to_owned()
+        });
     }
     if thread.resolved {
         notes.push("resolved".to_owned());
@@ -1369,6 +1460,7 @@ pub(crate) fn thread_view(
             pulses.contains_key(&thread.id),
             None,
             &mut md,
+            false,
         ));
     }
     if items.is_empty() {
@@ -1389,6 +1481,12 @@ fn thread_text(thread: &Thread) -> String {
         None if thread.subject == pr::Subject::Review => words.push("review".to_owned()),
         None if thread.subject == pr::Subject::Walkthrough => words.push("walkthrough".to_owned()),
         None if thread.subject == pr::Subject::PrBody => words.push("pr description".to_owned()),
+        None if thread.subject == pr::Subject::Commit => {
+            words.push("commit".to_owned());
+            if let Some(subj) = &thread.commit_subject {
+                words.push(subj.clone());
+            }
+        }
         None if thread.subject == pr::Subject::File => words.push("file".to_owned()),
         None => words.push("outdated".to_owned()),
         Some(_) if thread.subject == pr::Subject::PrBody => {
@@ -1436,12 +1534,20 @@ fn place(
         if thread.subject == pr::Subject::PrBody {
             return "PR description".to_owned();
         }
+        if thread.subject == pr::Subject::Commit {
+            let short = &thread.path[..thread.path.len().min(7)];
+            return match thread.commit_subject.as_deref().filter(|s| !s.is_empty()) {
+                Some(subj) => format!("commit {short}: {subj}"),
+                None => format!("commit {short}"),
+            };
+        }
         let what = match thread.subject {
             pr::Subject::File => "file",
             pr::Subject::Line
             | pr::Subject::Review
             | pr::Subject::Walkthrough
-            | pr::Subject::PrBody => "outdated",
+            | pr::Subject::PrBody
+            | pr::Subject::Commit => "outdated",
         };
         return format!("{} ({what})", thread.path);
     };
@@ -1664,6 +1770,10 @@ fn editor_body(
             format!("New comment on PR description line {n}")
         }
         EditorTarget::PrBody { line: None } => "New comment on PR description".to_owned(),
+        EditorTarget::Commit { ref oid } => {
+            let short = &oid[..oid.len().min(7)];
+            format!("New comment on commit {short}")
+        }
         EditorTarget::Edit { .. } => "Edit comment".to_owned(),
     };
     let header = vec![

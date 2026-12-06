@@ -79,6 +79,19 @@ pub(crate) struct StoredComment {
     pub unfinished: bool,
 }
 
+/// Metadata for a `Subject::Commit` thread so it can re-anchor after a rebase, reword, or amend.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CommitAnchor {
+    /// Full 40-char commit OID.
+    pub oid: String,
+    /// Stable git patch-id of the commit's diff (empty for empty or merge commits).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub patch_id: String,
+    /// First line (summary) of the commit message.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+}
+
 /// Where a thread is anchored: a line of a file, with its text and surrounding lines so it can be
 /// found again after edits or new commits.
 #[derive(Serialize, Deserialize)]
@@ -89,13 +102,17 @@ pub(crate) struct Anchor {
     /// For a thread on several lines, the first: `line` is the last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_line: Option<u32>,
-    /// Commit oid for a PR thread, or empty for a workspace thread.
+    /// Commit oid for a PR or commit thread, or empty for a workspace file thread.
     pub commit: String,
     /// The line, or empty if the file was shorter than `line`.
     pub text: Vec<String>,
     /// Up to [`CONTEXT`] lines before the line, and after it.
     pub before: Vec<String>,
     pub after: Vec<String>,
+    /// For a `Subject::Commit` thread, its OID, patch-id, and subject for re-anchoring across
+    /// history rewrites.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_anchor: Option<CommitAnchor>,
 }
 
 /// A message from the user to an agent, recorded on disk until `delta tui threads listen` prints
@@ -220,6 +237,7 @@ pub(crate) fn build_anchor(
         text,
         before,
         after,
+        commit_anchor: None,
     }
 }
 
@@ -448,6 +466,7 @@ pub(crate) fn prepare_import(
                     text: thread.quote.into_iter().collect(),
                     before: vec![],
                     after: vec![],
+                    commit_anchor: None,
                 },
             ),
         };
@@ -554,6 +573,18 @@ pub(crate) fn threads_markdown(mut threads: Vec<MarkdownThread>) -> String {
                 format!("PR description (outdated: was line {n})")
             }
             _ if thread.subject == Subject::PrBody => "PR description".to_owned(),
+            _ if thread.subject == Subject::Commit => {
+                let short = &thread.path[..thread.path.len().min(7)];
+                let changed = if thread.anchor_changed {
+                    " (commit changed)"
+                } else {
+                    ""
+                };
+                match thread.commit_subject.as_deref().filter(|s| !s.is_empty()) {
+                    Some(subject) => format!("Commit {short}: {subject}{changed}"),
+                    None => format!("Commit {short}{changed}"),
+                }
+            }
             _ if thread.subject == Subject::File => format!("{} (file)", thread.path),
             (Some((_, n)), _) => {
                 let changed = if thread.anchor_changed {

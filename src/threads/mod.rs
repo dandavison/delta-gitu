@@ -50,6 +50,19 @@ pub(crate) trait ThreadsBackend {
             "PR description comments are only supported on local PRs".to_owned(),
         ))
     }
+    /// Add `body` as a new local-only comment anchored to a commit, returning what to tell the
+    /// user.
+    fn comment_commit(
+        &self,
+        _oid: &str,
+        _patch_id: &str,
+        _subject: &str,
+        _body: &str,
+    ) -> Res<String> {
+        Err(crate::error::Error::Threads(
+            "Commit comments are only supported in workspace views".to_owned(),
+        ))
+    }
     /// Change what the comment `comment_id`, in the thread `thread_id`, says to `body`,
     /// returning what to tell the user.
     fn edit_comment(
@@ -91,7 +104,7 @@ pub(crate) enum Side {
 }
 
 /// What a thread is on: a line, a whole file, the whole review/workspace, a walkthrough
-/// chapter/step, or the PR description.
+/// chapter/step, the PR description, or a commit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Subject {
@@ -101,6 +114,7 @@ pub(crate) enum Subject {
     Review,
     Walkthrough,
     PrBody,
+    Commit,
 }
 
 /// Canonical `Thread::path` key for a walkthrough chapter overview (`step: None`) or step.
@@ -135,6 +149,8 @@ pub(crate) struct Thread {
     pub resolved: bool,
     /// Whether the thread was on GitHub and has been deleted there, leaving only draft replies.
     pub deleted_on_github: bool,
+    /// For a `Subject::Commit` thread, the commit's first-line summary as last recorded.
+    pub commit_subject: Option<String>,
     pub comments: Vec<Comment>,
 }
 
@@ -246,6 +262,9 @@ pub(crate) enum EditorTarget {
     PrBody {
         line: Option<u32>,
     },
+    Commit {
+        oid: String,
+    },
     Edit {
         thread_id: String,
         comment_id: String,
@@ -261,6 +280,17 @@ fn threads_in(backend: &dyn ThreadsBackend, version: Option<local::Version>) -> 
         (Some(local), Some(version)) => local.threads_at(&version),
         _ => backend.threads(),
     }
+}
+
+/// Cached commit-thread resolution for the current screen's on-screen commits, cleared on
+/// [`OpenThreads::reread_threads`].
+pub(crate) struct CommitResolutionCache {
+    pub on_screen_oids: Vec<String>,
+    /// Commit thread id -> `(attached_oid, commit_changed)`.
+    pub attached: HashMap<String, (String, bool)>,
+    /// Commit thread ids that could not be matched to any on-screen commit and whose original
+    /// commit is not an ancestor of the log's top commit.
+    pub unattached: std::collections::HashSet<String>,
 }
 
 /// Line-anchored threads open on a screen (either on workspace files or on a PR), with the
@@ -283,6 +313,12 @@ pub(crate) struct OpenThreads {
     pub pulsing: std::cell::Cell<bool>,
     /// Cached markdown-rendered lines for the PR body and comment bodies.
     pub markdown_cache: RefCell<MarkdownCache>,
+    /// Cached resolution of `Subject::Commit` threads against the current screen's commits.
+    pub commit_resolution: RefCell<Option<CommitResolutionCache>>,
+    /// When true (log/show views), only `Subject::Commit` threads are displayed and created.
+    pub commits_only: bool,
+    /// When true (`git log`), unattached commit threads are displayed at the top of the screen.
+    pub show_unattached_commits: bool,
     /// Present only when this screen is a PR.
     pub pr: Option<PrState>,
 }
@@ -301,8 +337,22 @@ impl OpenThreads {
             now: std::cell::Cell::new(None),
             pulsing: std::cell::Cell::new(false),
             markdown_cache: RefCell::new(HashMap::new()),
+            commit_resolution: RefCell::new(None),
+            commits_only: false,
+            show_unattached_commits: false,
             pr: None,
         })
+    }
+
+    /// Open workspace threads in commit-only mode (for `git log` / `git show`).
+    pub fn for_commits(
+        backend: Rc<workspace::WorkspaceThreads>,
+        show_unattached_commits: bool,
+    ) -> Res<Self> {
+        let mut open = Self::for_workspace(backend)?;
+        open.commits_only = true;
+        open.show_unattached_commits = show_unattached_commits;
+        Ok(open)
     }
 
     /// Open a review, reading its checkboxes, threads, and review metadata (optionally pinned to a
@@ -329,9 +379,28 @@ impl OpenThreads {
             now: std::cell::Cell::new(None),
             pulsing: std::cell::Cell::new(false),
             markdown_cache: RefCell::new(HashMap::new()),
+            commit_resolution: RefCell::new(None),
+            commits_only: false,
+            show_unattached_commits: false,
             backend: threads_backend,
             pr: Some(pr),
         })
+    }
+
+    /// Whether `thread_id` is currently an unattached commit thread on this screen.
+    pub(crate) fn is_unattached_commit(&self, thread_id: &str) -> bool {
+        self.commit_resolution
+            .borrow()
+            .as_ref()
+            .is_some_and(|res| res.unattached.contains(thread_id))
+    }
+
+    /// Whether `thread_id` is a `Subject::Commit` thread.
+    pub(crate) fn is_commit_thread(&self, thread_id: &str) -> bool {
+        self.threads
+            .borrow()
+            .iter()
+            .any(|t| t.id == thread_id && t.subject == Subject::Commit)
     }
 
     /// The PR state, if this screen is a PR (none for workspace files).
@@ -345,6 +414,7 @@ impl OpenThreads {
         let version = self.pr.as_ref().and_then(|pr| pr.version.get());
         *self.threads.borrow_mut() = threads_in(self.backend.as_ref(), version)?;
         *self.working.borrow_mut() = self.backend.working()?;
+        *self.commit_resolution.borrow_mut() = None;
         if let Some(pr) = &self.pr {
             pr.reread(&self.threads.borrow())?;
             if pr.view.get() == PrView::Walkthrough && pr.walkthroughs.borrow().is_empty() {

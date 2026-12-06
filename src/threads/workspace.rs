@@ -3,10 +3,10 @@
 //! local-only, with no git or GitHub dependency.
 
 use super::{
-    Comment, Side, Subject, Thread, ThreadsBackend, Working,
+    Comment, CommitResolutionCache, Side, Subject, Thread, ThreadsBackend, Working,
     store::{
-        ADDED_LOCAL, Anchor, HAS_REPLIES, ImportPayload, Lock, MarkdownThread, StoredComment,
-        StoredMessage, StoredThread, VERSION, build_anchor, locate, merge_imported,
+        ADDED_LOCAL, Anchor, CommitAnchor, HAS_REPLIES, ImportPayload, Lock, MarkdownThread,
+        StoredComment, StoredMessage, StoredThread, VERSION, build_anchor, locate, merge_imported,
         message_matches_listener, message_recipients, new_id, prepare_import, quote_from_lines,
         read_json, replace_unfinished, run_send_message_command_in, threads_markdown,
         undeliver_messages, working_messages, write_json_locked,
@@ -244,6 +244,7 @@ impl WorkspaceThreads {
             text: vec![],
             before: vec![],
             after: vec![],
+            commit_anchor: None,
         };
         let thread = StoredThread {
             id: new_id(),
@@ -268,6 +269,7 @@ impl WorkspaceThreads {
             text: vec![],
             before: vec![],
             after: vec![],
+            commit_anchor: None,
         };
         let thread = StoredThread {
             id: new_id(),
@@ -279,6 +281,280 @@ impl WorkspaceThreads {
         };
         self.update_file(|file| file.threads.push(thread))?;
         Ok(ADDED_LOCAL.to_owned())
+    }
+
+    /// Add a new commit-level thread anchored to `oid` (with its `patch_id` and `subject` for
+    /// re-anchoring across history rewrites).
+    pub fn add_commit_comment(
+        &self,
+        oid: &str,
+        patch_id: &str,
+        subject: &str,
+        body: &str,
+    ) -> Res<String> {
+        let anchor = Anchor {
+            path: oid.to_owned(),
+            side: Side::New,
+            line: 0,
+            start_line: None,
+            commit: oid.to_owned(),
+            text: vec![],
+            before: vec![],
+            after: vec![],
+            commit_anchor: Some(CommitAnchor {
+                oid: oid.to_owned(),
+                patch_id: patch_id.to_owned(),
+                subject: subject.to_owned(),
+            }),
+        };
+        let thread = StoredThread {
+            id: new_id(),
+            anchor,
+            subject: Subject::Commit,
+            resolved: false,
+            github: None,
+            comments: vec![self.new_comment(body, false)],
+        };
+        self.update_file(|file| file.threads.push(thread))?;
+        Ok(ADDED_LOCAL.to_owned())
+    }
+
+    /// Delete an entire thread (including any replies), used to dismiss unattached commit threads.
+    pub fn delete_thread(&self, thread_id: &str) -> Res<()> {
+        let mut found = false;
+        self.update_file(|file| {
+            if let Some(i) = file.threads.iter().position(|t| t.id == thread_id) {
+                file.threads.remove(i);
+                found = true;
+            }
+        })?;
+        if !found {
+            return Err(Error::Threads(format!(
+                "Couldn't dismiss: no thread {thread_id}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Reattach commit thread `thread_id` to `target_rev` in `repo`, updating its stored OID,
+    /// patch-id, and subject.
+    pub fn reattach_commit_thread(
+        &self,
+        thread_id: &str,
+        repo: &Repository,
+        target_rev: &str,
+    ) -> Res<String> {
+        let (oid, patch_id, subject) = commit_metadata(repo, target_rev)?;
+        let mut found = false;
+        self.update_file(|file| {
+            if let Some(thread) = file
+                .threads
+                .iter_mut()
+                .find(|t| t.id == thread_id && t.subject == Subject::Commit)
+            {
+                found = true;
+                thread.anchor.path = oid.clone();
+                thread.anchor.commit = oid.clone();
+                thread.anchor.commit_anchor = Some(CommitAnchor {
+                    oid: oid.clone(),
+                    patch_id: patch_id.clone(),
+                    subject: subject.clone(),
+                });
+            }
+        })?;
+        if !found {
+            return Err(Error::Threads(format!(
+                "Couldn't reattach: no commit thread {thread_id}"
+            )));
+        }
+        let short = &oid[..oid.len().min(7)];
+        Ok(format!("Reattached thread to {short}"))
+    }
+
+    /// Match stored `Subject::Commit` threads against `on_screen` (`(full_oid, summary)` pairs,
+    /// top-to-bottom).
+    ///
+    /// Order of matching:
+    /// 1. Exact OID match against `on_screen`.
+    /// 2. Reachability guard: if the stored OID is still an ancestor of `on_screen[0]`, the commit
+    ///    was not rewritten (it is just further down the log), so leave it alone.
+    /// 3. Unique `patch_id` match (lazily computed for `on_screen` only when needed): survives
+    ///    clean rebase, reorder, cherry-pick, and reword.
+    /// 4. Unique `subject` match: survives amend or conflict-resolving rebase (`commit_changed`).
+    ///
+    /// Whenever a thread uniquely re-anchors (step 3 or 4), its stored anchor is updated on disk
+    /// so chained rewrites (e.g. reword then amend) continue to match.
+    pub(crate) fn resolve_commit_threads(
+        &self,
+        repo: &Repository,
+        on_screen: &[(String, String)],
+    ) -> Res<CommitResolutionCache> {
+        let on_screen_oids: Vec<String> = on_screen.iter().map(|(oid, _)| oid.clone()).collect();
+        let mut attached: HashMap<String, (String, bool)> = HashMap::new();
+        let mut unattached = std::collections::HashSet::new();
+        if on_screen.is_empty() {
+            return Ok(CommitResolutionCache {
+                on_screen_oids,
+                attached,
+                unattached,
+            });
+        }
+
+        let file = self.read_file()?;
+        let commit_threads: Vec<&StoredThread> = file
+            .threads
+            .iter()
+            .filter(|t| t.subject == Subject::Commit)
+            .collect();
+        if commit_threads.is_empty() {
+            return Ok(CommitResolutionCache {
+                on_screen_oids,
+                attached,
+                unattached,
+            });
+        }
+
+        let on_screen_set: std::collections::HashSet<&str> =
+            on_screen.iter().map(|(oid, _)| oid.as_str()).collect();
+        let top_oid = git2::Oid::from_str(&on_screen[0].0).ok();
+
+        let mut candidates: Vec<&StoredThread> = Vec::new();
+        for thread in commit_threads {
+            let oid = thread
+                .anchor
+                .commit_anchor
+                .as_ref()
+                .map(|a| a.oid.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(thread.anchor.commit.as_str());
+            if on_screen_set.contains(oid) {
+                attached.insert(thread.id.clone(), (oid.to_owned(), false));
+                continue;
+            }
+            // Reachability guard: if the commit is still an ancestor of the log's top commit, it
+            // wasn't rewritten — it's just outside the displayed slice (e.g. `-n`).
+            if let (Some(top), Ok(orig)) = (top_oid, git2::Oid::from_str(oid))
+                && (top == orig || repo.graph_descendant_of(top, orig).unwrap_or(false))
+            {
+                continue;
+            }
+            candidates.push(thread);
+        }
+
+        if candidates.is_empty() {
+            return Ok(CommitResolutionCache {
+                on_screen_oids,
+                attached,
+                unattached,
+            });
+        }
+
+        let needs_patch_ids = candidates.iter().any(|t| {
+            t.anchor
+                .commit_anchor
+                .as_ref()
+                .is_some_and(|a| !a.patch_id.is_empty())
+        });
+        let patch_ids: HashMap<String, String> = if needs_patch_ids {
+            let oids: Vec<&str> = on_screen.iter().map(|(oid, _)| oid.as_str()).collect();
+            commit_patch_ids(repo, &oids)
+        } else {
+            HashMap::new()
+        };
+
+        let mut updates: HashMap<String, CommitAnchor> = HashMap::new();
+        for thread in candidates {
+            let Some(anchor) = thread.anchor.commit_anchor.as_ref() else {
+                unattached.insert(thread.id.clone());
+                continue;
+            };
+
+            // Step 3: unique patch-id match (break ties by exact subject if unique).
+            let patch_match = if !anchor.patch_id.is_empty() {
+                let matching: Vec<&(String, String)> = on_screen
+                    .iter()
+                    .filter(|(oid, _)| {
+                        patch_ids.get(oid).map(String::as_str) == Some(anchor.patch_id.as_str())
+                    })
+                    .collect();
+                if matching.len() == 1 {
+                    Some(matching[0])
+                } else if matching.len() > 1 && !anchor.subject.is_empty() {
+                    let by_subj: Vec<&(String, String)> = matching
+                        .into_iter()
+                        .filter(|(_, subj)| *subj == anchor.subject)
+                        .collect();
+                    (by_subj.len() == 1).then(|| by_subj[0])
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            if let Some((new_oid, new_subject)) = patch_match {
+                let new_patch_id = patch_ids
+                    .get(new_oid)
+                    .cloned()
+                    .unwrap_or_else(|| anchor.patch_id.clone());
+                attached.insert(thread.id.clone(), (new_oid.clone(), false));
+                updates.insert(
+                    thread.id.clone(),
+                    CommitAnchor {
+                        oid: new_oid.clone(),
+                        patch_id: new_patch_id,
+                        subject: new_subject.clone(),
+                    },
+                );
+                continue;
+            }
+
+            // Step 4: unique subject match.
+            if !anchor.subject.is_empty() {
+                let by_subj: Vec<&(String, String)> = on_screen
+                    .iter()
+                    .filter(|(_, subj)| *subj == anchor.subject)
+                    .collect();
+                if by_subj.len() == 1 {
+                    let (new_oid, new_subject) = by_subj[0];
+                    let new_patch_id = patch_ids.get(new_oid).cloned().unwrap_or_else(|| {
+                        commit_patch_ids(repo, &[new_oid.as_str()])
+                            .remove(new_oid)
+                            .unwrap_or_default()
+                    });
+                    attached.insert(thread.id.clone(), (new_oid.clone(), true));
+                    updates.insert(
+                        thread.id.clone(),
+                        CommitAnchor {
+                            oid: new_oid.clone(),
+                            patch_id: new_patch_id,
+                            subject: new_subject.clone(),
+                        },
+                    );
+                    continue;
+                }
+            }
+
+            unattached.insert(thread.id.clone());
+        }
+
+        if !updates.is_empty() {
+            self.update_file(|file| {
+                for thread in &mut file.threads {
+                    if let Some(new_anchor) = updates.get(&thread.id) {
+                        thread.anchor.path = new_anchor.oid.clone();
+                        thread.anchor.commit = new_anchor.oid.clone();
+                        thread.anchor.commit_anchor = Some(new_anchor.clone());
+                    }
+                }
+            })?;
+        }
+
+        Ok(CommitResolutionCache {
+            on_screen_oids,
+            attached,
+            unattached,
+        })
     }
 
     /// Add a reply to `thread_id`, returning the new comment's id.
@@ -522,7 +798,7 @@ impl WorkspaceThreads {
                         ))
                     })?
                     .anchor;
-                let quote = if thread.subject == Subject::Review {
+                let quote = if matches!(thread.subject, Subject::Review | Subject::Commit) {
                     super::store::Quote {
                         before: vec![],
                         text: vec![],
@@ -612,6 +888,8 @@ impl WorkspaceThreads {
                     "id": t.id,
                     "path": t.anchor.path,
                     "subject": t.subject,
+                    "commit": (!t.anchor.commit.is_empty()).then_some(&t.anchor.commit),
+                    "commit_subject": t.anchor.commit_anchor.as_ref().map(|a| &a.subject),
                     "side": t.anchor.side,
                     "line": line.map(|(_, n)| n),
                     "start_line": start_line,
@@ -645,7 +923,11 @@ impl ThreadsBackend for WorkspaceThreads {
             let anchor = &thread.anchor;
             let located = if matches!(
                 thread.subject,
-                Subject::File | Subject::Review | Subject::Walkthrough | Subject::PrBody
+                Subject::File
+                    | Subject::Review
+                    | Subject::Walkthrough
+                    | Subject::PrBody
+                    | Subject::Commit
             ) || anchor.text.is_empty()
             {
                 None
@@ -682,6 +964,11 @@ impl ThreadsBackend for WorkspaceThreads {
                     deletable: true,
                 })
                 .collect();
+            let commit_subject = thread
+                .anchor
+                .commit_anchor
+                .as_ref()
+                .map(|a| a.subject.clone());
             threads.push(Thread {
                 id: thread.id,
                 path: thread.anchor.path,
@@ -691,6 +978,7 @@ impl ThreadsBackend for WorkspaceThreads {
                 subject: thread.subject,
                 resolved: thread.resolved,
                 deleted_on_github: false,
+                commit_subject,
                 comments,
             });
         }
@@ -718,6 +1006,10 @@ impl ThreadsBackend for WorkspaceThreads {
 
     fn comment_review(&self, body: &str) -> Res<String> {
         self.add_review_comment(body)
+    }
+
+    fn comment_commit(&self, oid: &str, patch_id: &str, subject: &str, body: &str) -> Res<String> {
+        self.add_commit_comment(oid, patch_id, subject, body)
     }
 
     fn edit_comment(
@@ -748,4 +1040,70 @@ impl ThreadsBackend for WorkspaceThreads {
     fn as_workspace(&self) -> Option<&WorkspaceThreads> {
         Some(self)
     }
+}
+
+/// Compute stable git patch-ids for `oids` in one `git log | git patch-id --stable` pipeline.
+/// Commits with empty diffs (or merge commits) are omitted from the returned map.
+pub(crate) fn commit_patch_ids(repo: &Repository, oids: &[&str]) -> HashMap<String, String> {
+    if oids.is_empty() {
+        return HashMap::new();
+    }
+    let dir = repo.workdir().unwrap_or_else(|| repo.path());
+    let mut log_cmd = std::process::Command::new("git");
+    log_cmd
+        .current_dir(dir)
+        .args([
+            "log",
+            "--no-walk=unsorted",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--format=commit %H",
+            "-p",
+        ])
+        .args(oids)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let Ok(mut log_child) = log_cmd.spawn() else {
+        return HashMap::new();
+    };
+    let Some(log_stdout) = log_child.stdout.take() else {
+        let _ = log_child.wait();
+        return HashMap::new();
+    };
+    let patch_id_out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(["patch-id", "--stable"])
+        .stdin(log_stdout)
+        .stderr(std::process::Stdio::null())
+        .output();
+    let _ = log_child.wait();
+    let Ok(output) = patch_id_out else {
+        return HashMap::new();
+    };
+    if !output.status.success() {
+        return HashMap::new();
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut map = HashMap::new();
+    for line in stdout.lines() {
+        let mut parts = line.split_whitespace();
+        if let (Some(patch_id), Some(oid)) = (parts.next(), parts.next()) {
+            map.insert(oid.to_owned(), patch_id.to_owned());
+        }
+    }
+    map
+}
+
+/// Resolve `rev` in `repo` to `(full_oid, patch_id, subject)`.
+pub(crate) fn commit_metadata(repo: &Repository, rev: &str) -> Res<(String, String, String)> {
+    let commit = repo
+        .revparse_single(rev)
+        .and_then(|obj| obj.peel_to_commit())
+        .map_err(|e| Error::Threads(format!("Couldn't find commit {rev}: {e}")))?;
+    let oid = commit.id().to_string();
+    let subject = commit.summary().unwrap_or("").to_owned();
+    let patch_id = commit_patch_ids(repo, &[oid.as_str()])
+        .remove(&oid)
+        .unwrap_or_default();
+    Ok((oid, patch_id, subject))
 }

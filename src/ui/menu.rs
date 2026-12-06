@@ -26,7 +26,7 @@ fn is_comment_op(op: &Op, data: &crate::item_data::ItemData) -> bool {
     use crate::item_data::ItemData;
     match op {
         Op::WriteComment | Op::EditComment | Op::MessageAgent => true,
-        Op::Discard => matches!(
+        Op::Discard | Op::Apply => matches!(
             data,
             ItemData::ReviewThread { .. } | ItemData::ReviewComment { .. }
         ),
@@ -106,6 +106,15 @@ pub(crate) fn layout_menu<'a>(layout: &mut UiTree<'a>, state: &'a State, size: (
         .filter(|keybind| !is_pr_only_op(&keybind.op) || is_pr)
         .filter(|keybind| !is_comment_op(&keybind.op, &item.data) || has_review)
         .filter(|keybind| keybind.op != Op::EditComment || my_comment(state, &item.data))
+        .filter(|keybind| {
+            if keybind.op == Op::Apply
+                && let Some((thread_id, _)) = crate::ops::pr::comment_of(&item.data)
+            {
+                open_threads.is_some_and(|t| t.is_commit_thread(&thread_id))
+            } else {
+                true
+            }
+        })
         .partition(|keybind| is_review_op(&keybind.op, &item.data));
     let (menu_binds, non_menu_binds): (Vec<_>, Vec<_>) = non_target_binds
         .into_iter()
@@ -228,7 +237,16 @@ pub(crate) fn layout_menu<'a>(layout: &mut UiTree<'a>, state: &'a State, size: (
         let mut rows: Vec<(Cow<'_, str>, MenuValue<'_>)> = Vec::new();
         for bind in review_binds {
             let display = match bind.op {
-                Op::Discard => "Delete comment".to_owned(),
+                Op::Discard => {
+                    if let Some((thread_id, _)) = crate::ops::pr::comment_of(&item.data)
+                        && open_threads.is_some_and(|t| t.is_unattached_commit(&thread_id))
+                    {
+                        "Dismiss thread".to_owned()
+                    } else {
+                        "Delete comment".to_owned()
+                    }
+                }
+                Op::Apply => "Reattach to commit".to_owned(),
                 Op::WriteComment => match crate::ops::pr::comment_of(&item.data) {
                     Some(_) => "Reply".to_owned(),
                     None => "Write a comment".to_owned(),

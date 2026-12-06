@@ -657,6 +657,43 @@ pub(crate) fn workspace_decorator(
     config_dir: std::path::PathBuf,
 ) -> screen::pager::Decorate {
     Rc::new(move |params, items| {
+        if let Some(ws) = threads.backend.as_workspace() {
+            let on_screen: Vec<(String, String)> = items
+                .iter()
+                .filter_map(|item| match &item.data {
+                    ItemData::Commit { oid, summary, .. } => Some((oid.clone(), summary.clone())),
+                    _ => None,
+                })
+                .collect();
+            if !on_screen.is_empty() {
+                let needs_resolve = threads.commit_resolution.borrow().as_ref().is_none_or(|c| {
+                    c.on_screen_oids.len() != on_screen.len()
+                        || c.on_screen_oids
+                            .iter()
+                            .zip(on_screen.iter())
+                            .any(|(a, (b, _))| a != b)
+                });
+                if needs_resolve
+                    && let Ok(repo) = git2::Repository::open(&config_dir)
+                    && let Ok(res) = ws.resolve_commit_threads(&repo, &on_screen)
+                {
+                    let mut list = threads.threads.borrow_mut();
+                    for thread in list.iter_mut() {
+                        if thread.subject == pr::Subject::Commit
+                            && let Some((new_oid, changed)) = res.attached.get(&thread.id)
+                        {
+                            thread.path = new_oid.clone();
+                            if let Some((_, subj)) = on_screen.iter().find(|(o, _)| o == new_oid) {
+                                thread.commit_subject = Some(subj.clone());
+                            }
+                            thread.anchor_changed = *changed;
+                        }
+                    }
+                    drop(list);
+                    *threads.commit_resolution.borrow_mut() = Some(res);
+                }
+            }
+        }
         let config = &params.config;
         let options = comment_options(&threads, config, &config_dir, &params.features);
         let layout = screen::threads::Layout {
@@ -700,6 +737,18 @@ pub(crate) fn open_workspace_threads_for_root(
     Ok((threads, decorator))
 }
 
+/// Open workspace threads in commit-only mode (for `git log` / `git show`).
+pub(crate) fn open_commit_threads(
+    repo: &git2::Repository,
+    show_unattached: bool,
+) -> Res<(Rc<OpenThreads>, screen::pager::Decorate)> {
+    let backend = WorkspaceThreads::for_repo(repo)?;
+    let threads = Rc::new(OpenThreads::for_commits(Rc::new(backend), show_unattached)?);
+    let config_dir = repo.workdir().unwrap_or(repo.path()).to_path_buf();
+    let decorator = workspace_decorator(Rc::clone(&threads), config_dir);
+    Ok((threads, decorator))
+}
+
 /// Attach `repo`'s workspace threads to `screen` and decorate its rows with them.
 pub(crate) fn attach_workspace_threads(
     screen: &mut screen::Screen,
@@ -712,7 +761,8 @@ pub(crate) fn attach_workspace_threads(
 }
 
 /// After `:` edits a pager screen's git command, attach workspace threads if the new command diffs
-/// the working tree, or detach them if it no longer does. Leaves PR screens untouched.
+/// the working tree or shows commits, or detach them if it no longer does. Leaves PR screens
+/// untouched.
 pub(crate) fn sync_workspace_threads(
     screen: &mut screen::Screen,
     repo: &git2::Repository,
@@ -720,17 +770,37 @@ pub(crate) fn sync_workspace_threads(
     if screen.threads.as_ref().is_some_and(|t| t.pr().is_some()) {
         return Ok(());
     }
-    let wants_workspace = screen.config.general.experimental
-        && repo.workdir().is_some()
-        && screen
-            .git_command
-            .as_ref()
-            .is_some_and(|git| git.borrow().is_workdir_diff(repo));
-    if wants_workspace && screen.threads.is_none() {
-        attach_workspace_threads(screen, repo)?;
-    } else if !wants_workspace && screen.threads.is_some() {
-        screen.threads = None;
-        screen.clear_decorate();
+    let mode = if screen.config.general.experimental && repo.workdir().is_some() {
+        screen.git_command.as_ref().and_then(|git| {
+            let git = git.borrow();
+            if git.is_workdir_diff(repo) {
+                Some((false, false))
+            } else if git.is_commit_view() {
+                Some((true, git.is_log()))
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+    let current = screen
+        .threads
+        .as_ref()
+        .map(|t| (t.commits_only, t.show_unattached_commits));
+    if mode != current {
+        match mode {
+            Some((false, _)) => attach_workspace_threads(screen, repo)?,
+            Some((true, show_unattached)) => {
+                let (threads, decorator) = open_commit_threads(repo, show_unattached)?;
+                screen.show_threads(threads);
+                screen.set_decorate(decorator);
+            }
+            None => {
+                screen.threads = None;
+                screen.clear_decorate();
+            }
+        }
     }
     Ok(())
 }
@@ -1505,9 +1575,10 @@ impl OpTrait for MessageAgent {
             target,
             ItemData::Header(crate::item_data::SectionHeader::Walkthrough { .. })
         );
-        // On the rows `i` comments from: a comment, the PR's summary, walkthrough headers, or a diff.
+        // On the rows `i` comments from: a comment, the PR's summary, walkthrough headers, a
+        // commit row, or a diff.
         if thread.is_none()
-            && !matches!(target, ItemData::PrSummary)
+            && !matches!(target, ItemData::PrSummary | ItemData::Commit { .. })
             && !on_walkthrough_header
             && file_of(target).is_none()
         {
@@ -1858,6 +1929,7 @@ impl OpTrait for WriteComment {
             ItemData::Delta { diff, file_i, .. } => Some(EditorTarget::File {
                 path: pr::file_path(diff, *file_i),
             }),
+            ItemData::Commit { oid, .. } => Some(EditorTarget::Commit { oid: oid.clone() }),
             _ => {
                 let (diff, file_i) = file_of(target)?;
                 line_of(target).map(|line| EditorTarget::Line {
@@ -1880,6 +1952,17 @@ impl OpTrait for WriteComment {
                 );
                 return Ok(());
             };
+            if pr.commits_only
+                && !matches!(
+                    target,
+                    EditorTarget::Commit { .. } | EditorTarget::Reply { .. }
+                )
+            {
+                app.display_error(
+                    "Log/show view only supports commit comments: press i on a commit row, or R R to review its diff",
+                );
+                return Ok(());
+            }
             if pr.backend.as_workspace().is_some() {
                 if let Some(path) = &staged_path
                     && app
@@ -2015,7 +2098,8 @@ const PUBLIC_EDIT: &str = "This comment is public on GitHub: change it there? [y
 const PUBLIC_DELETE: &str = "This comment is public on GitHub: delete it there? [y/n]";
 
 /// Delete a comment, once the user confirms: one in a submitted review, which others can see, as
-/// such.
+/// such. On an unattached commit thread's first comment, dismisses the entire thread (including
+/// replies).
 pub(crate) fn delete_comment(thread_id: String, comment_id: String) -> Action {
     Rc::new(move |app, term| {
         app.take_github_answer(true)?;
@@ -2023,6 +2107,30 @@ pub(crate) fn delete_comment(thread_id: String, comment_id: String) -> Action {
             app.display_error(NO_REVIEW);
             return Ok(());
         };
+        if pr.is_unattached_commit(&thread_id)
+            && let Some(ws) = pr.backend.as_workspace()
+        {
+            let thread_len = pr
+                .threads
+                .borrow()
+                .iter()
+                .find(|t| t.id == thread_id)
+                .filter(|t| t.comments.first().is_some_and(|c| c.id == comment_id))
+                .map(|t| t.comments.len());
+            if let Some(n) = thread_len {
+                let prompt = if n > 1 {
+                    format!("Dismiss unattached thread ({n} comments)? [y/n]")
+                } else {
+                    "Dismiss unattached thread? [y/n]".to_owned()
+                };
+                app.confirm(term, prompt)?;
+                ws.delete_thread(&thread_id)?;
+                pr.reread_threads()?;
+                app.screen_mut().redecorate();
+                app.display_info("Unattached thread dismissed");
+                return Ok(());
+            }
+        }
         if !pr
             .comment(&thread_id, &comment_id)
             .is_some_and(|c| c.deletable)
@@ -2046,6 +2154,59 @@ pub(crate) fn delete_comment(thread_id: String, comment_id: String) -> Action {
         pr.reread_threads()?;
         app.screen_mut().redecorate();
         app.display_info(message);
+        Ok(())
+    })
+}
+
+/// Reattach a commit thread to a commit chosen from the commits currently on screen.
+pub(crate) fn reattach_commit_thread(thread_id: String) -> Action {
+    Rc::new(move |app, term| {
+        let Some(threads) = app.screen().threads.clone() else {
+            app.display_error(NO_REVIEW);
+            return Ok(());
+        };
+        let Some(ws) = threads.backend.as_workspace() else {
+            app.display_error("Only commit threads can be reattached");
+            return Ok(());
+        };
+        if !threads.is_commit_thread(&thread_id) {
+            app.display_error("Only commit threads can be reattached");
+            return Ok(());
+        }
+        let commits: Vec<PickerItem> = app
+            .screen()
+            .items()
+            .iter()
+            .filter_map(|item| match &item.data {
+                ItemData::Commit {
+                    oid,
+                    short_id,
+                    summary,
+                    ..
+                } => Some(PickerItem::new(
+                    format!("{short_id} {summary}"),
+                    PickerData::Item(oid.clone()),
+                )),
+                _ => None,
+            })
+            .collect();
+        if commits.is_empty() {
+            app.display_error("No commits on screen to reattach to");
+            return Ok(());
+        }
+        let chosen = match app.pick(
+            term,
+            PickerState::new("Reattach thread to commit", commits, false),
+        )? {
+            Some(PickerData::Item(oid)) => oid,
+            Some(PickerData::CustomInput(_)) => unreachable!("picker takes no custom input"),
+            None => return Ok(()),
+        };
+        let repo = app.state.repo()?;
+        let msg = ws.reattach_commit_thread(&thread_id, &repo, &chosen)?;
+        threads.reread_threads()?;
+        app.screen_mut().redecorate();
+        app.display_info(msg);
         Ok(())
     })
 }
@@ -2196,6 +2357,13 @@ fn post_comment(app: &mut App, term: &mut Term, and_message: bool) -> Res<()> {
             chapter_id, step, ..
         } => pr.backend.comment_walkthrough(chapter_id, *step, &body)?,
         EditorTarget::PrBody { line } => pr.backend.comment_pr_body(*line, &body)?,
+        EditorTarget::Commit { oid } => {
+            let repo = app.state.repo()?;
+            let (full_oid, patch_id, subject) =
+                crate::threads::workspace::commit_metadata(&repo, oid)?;
+            pr.backend
+                .comment_commit(&full_oid, &patch_id, &subject, &body)?
+        }
         EditorTarget::Edit {
             thread_id,
             comment_id,
@@ -2277,6 +2445,17 @@ fn post_comment(app: &mut App, term: &mut Term, and_message: bool) -> Res<()> {
                 .find(|t| {
                     t.subject == pr::Subject::PrBody
                         && t.line.map(|(_, n)| n) == *line
+                        && t.comments.last().is_some_and(|c| c.body == body)
+                })
+                .map(|t| t.id.clone()),
+            EditorTarget::Commit { oid } => pr
+                .threads
+                .borrow()
+                .iter()
+                .rev()
+                .find(|t| {
+                    t.subject == pr::Subject::Commit
+                        && t.path == *oid
                         && t.comments.last().is_some_and(|c| c.body == body)
                 })
                 .map(|t| t.id.clone()),

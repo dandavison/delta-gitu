@@ -24,6 +24,7 @@ mod busy;
 mod cherry_pick;
 mod command;
 mod commit;
+mod commit_comments;
 mod delta_config;
 mod difftastic;
 mod discard;

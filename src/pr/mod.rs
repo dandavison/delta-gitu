@@ -380,6 +380,7 @@ pub(crate) mod cli {
             ThreadsCommand::Comment {
                 path,
                 pr_body,
+                commit,
                 line,
                 side,
                 agent,
@@ -392,15 +393,26 @@ pub(crate) mod cli {
                 base,
             } => {
                 let body = read_body(input, "comment")?;
-                if path.is_none() && !*pr_body && line.is_some() {
+                if path.is_none() && !*pr_body && commit.is_none() && line.is_some() {
                     return Err(Error::LocalPr(
                         "Couldn't comment: --line requires --path or --pr-body".to_owned(),
                     ));
                 }
+                let commit_meta = if let Some(rev) = commit.as_deref() {
+                    let repo = repo.as_ref().ok_or_else(|| {
+                        Error::Threads(
+                            "Couldn't comment on a commit: not in a git repository".to_owned(),
+                        )
+                    })?;
+                    Some(crate::threads::workspace::commit_metadata(repo, rev)?)
+                } else {
+                    None
+                };
+                let workspace = *workspace || commit_meta.is_some();
                 match resolve_target(
                     repo,
                     github,
-                    *workspace,
+                    workspace,
                     root,
                     head,
                     base,
@@ -419,6 +431,10 @@ pub(crate) mod cli {
                             return Err(Error::LocalPr(
                                 "Workspace files have no old side".to_owned(),
                             ));
+                        }
+                        if let Some((oid, patch_id, subject)) = commit_meta {
+                            ws.add_commit_comment(&oid, &patch_id, &subject, &body)?;
+                            return Ok(());
                         }
                         match (path.as_deref(), line) {
                             (Some(path), Some(line)) => {

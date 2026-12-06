@@ -109,6 +109,14 @@ delta tui threads show --head <branch> --base <branch>
    EOF
    ```
 
+   To comment on a commit in workspace threads (always local-only, shown in log view):
+
+   ```sh
+   delta tui threads comment --commit <rev> --workspace --agent <your-name> <<'EOF'
+   Should this be squashed into the previous commit?
+   EOF
+   ```
+
 4. Say what the review concludes overall in your reply to the person. [NOT YET BUILT: a review's
    overall comment.]
 

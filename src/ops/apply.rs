@@ -12,6 +12,10 @@ pub(crate) struct Apply;
 impl OpTrait for Apply {
     fn get_action(&self, target: &ItemData) -> Option<Action> {
         let action = match target {
+            ItemData::ReviewThread { thread_id, .. }
+            | ItemData::ReviewComment { thread_id, .. } => {
+                super::pr::reattach_commit_thread(thread_id.clone())
+            }
             ItemData::Stash { stash_ref, .. } => apply_stash(stash_ref.clone()),
             target if super::is_patch_of_merge_conflict(target, true) => {
                 super::refuse_patch_of_merge_conflict()

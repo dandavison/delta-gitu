@@ -946,6 +946,7 @@ fn parse_threads(output: &str) -> serde_json::Result<Vec<Thread>> {
                 },
                 resolved: node.is_resolved,
                 deleted_on_github: false,
+                commit_subject: None,
                 comments: node
                     .comments
                     .nodes

@@ -228,8 +228,11 @@ pub enum ThreadsCommand {
         #[clap(long)]
         path: Option<String>,
         /// Comment on the PR's GitHub description instead of a file (always local-only).
-        #[clap(long, conflicts_with_all = ["path", "workspace", "root"])]
+        #[clap(long, conflicts_with_all = ["path", "commit", "workspace", "root"])]
         pr_body: bool,
+        /// Comment on a commit (by OID or git revision; always local-only in workspace threads).
+        #[clap(long, conflicts_with_all = ["path", "pr_body", "line", "head", "base", "draft"])]
+        commit: Option<String>,
         /// The line number (1-based). Omit to create a file-scoped (or whole-description) thread.
         #[clap(long)]
         line: Option<u32>,

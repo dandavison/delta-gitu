@@ -170,6 +170,17 @@ impl GitCommand {
         true
     }
 
+    /// Whether this command is a commit view (`git log` or `git show`), where commit-level
+    /// workspace threads apply.
+    pub(crate) fn is_commit_view(&self) -> bool {
+        matches!(self.subcommand(), "log" | "show")
+    }
+
+    /// Whether this command is `git log`, where unattached commit threads are shown at the top.
+    pub(crate) fn is_log(&self) -> bool {
+        self.subcommand() == "log"
+    }
+
     /// The diffstat the command asks for. git takes `-U` as asking for the
     /// patch too; here it is the context of the patches a stat's files unfold
     /// to, which is how gitu writes the context it is asked for into the
