@@ -4601,12 +4601,31 @@ fn a_thread_pulses_from_when_send_message_command_sends_a_message_about_it() {
         &mut app,
         keys("RR/new<enter>ihello<ctrl+s>/hello<enter>@fix this<enter>"),
     );
-    ctx.update(&mut app, keys("gr"));
+    assert!(
+        app.screen().threads.as_ref().unwrap().pulsing.get(),
+        "thread should start pulsing immediately after @ sends via send-message-command"
+    );
 
     let since = delivered_at(&ctx, 0);
     draw_at(&mut ctx, &mut app, since);
 
     assert_eq!(bar_color(&ctx, "hello"), Color::Red);
+}
+
+/// A named prompt sent with `send-message-command` starts pulsing immediately without a refresh.
+#[test]
+fn a_named_prompt_pulses_immediately_with_send_message_command() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    with_send_message_command(&mut ctx, "cat > /dev/null");
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(&mut app, keys("RRgg@/walkthrough<enter>"));
+
+    assert!(
+        app.screen().threads.as_ref().unwrap().pulsing.get(),
+        "named prompt should start pulsing immediately after sending via send-message-command"
+    );
 }
 
 /// When `send-message-command` fails, `@` says why, and records no message.
