@@ -4649,6 +4649,134 @@ fn a_failing_send_message_command_says_why_and_records_no_message() {
     );
 }
 
+const DUMP_SEND_ENV_CMD: &str = "printf 'branch=%s\\nagent=%s\\ncommit=%s\\nthread=%s\\ntarget=%s\\n' \
+    \"$DELTA_BRANCH\" \"$DELTA_AGENT\" \"$DELTA_COMMIT\" \"$DELTA_THREAD\" \"$DELTA_TARGET\" > .env-dump";
+
+/// `send-message-command` receives `DELTA_BRANCH`, `DELTA_AGENT`, `DELTA_COMMIT`, `DELTA_THREAD`,
+/// and `DELTA_TARGET` for both thread-specific and whole-review messages.
+#[test]
+fn send_message_command_sets_env_for_branch_review() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    let head_oid = String::from_utf8(
+        std::process::Command::new("git")
+            .current_dir(&ctx.dir)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    with_send_message_command(&mut ctx, DUMP_SEND_ENV_CMD);
+    let mut app = init_app(&mut ctx);
+    ctx.update(&mut app, keys("RR/new<enter>ihello<ctrl+s>/hello<enter>"));
+    let thread = review_file(&ctx)["threads"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    ctx.update(&mut app, keys("@@bot fix this<enter>"));
+    let env = fs::read_to_string(ctx.dir.join(".env-dump")).unwrap();
+    assert_eq!(
+        env,
+        format!(
+            "branch=feature\nagent=bot\ncommit={head_oid}\nthread={thread}\ntarget=--head feature --base main\n"
+        )
+    );
+
+    ctx.update(&mut app, keys("gg@review all<enter>"));
+    let env = fs::read_to_string(ctx.dir.join(".env-dump")).unwrap();
+    assert_eq!(
+        env,
+        format!(
+            "branch=feature\nagent=\ncommit={head_oid}\nthread=\ntarget=--head feature --base main\n"
+        )
+    );
+}
+
+/// `send-message-command` sets `DELTA_COMMIT` for a workspace commit thread and leaves it empty
+/// for a workspace file thread, with `DELTA_TARGET=--workspace`.
+#[test]
+fn send_message_command_sets_env_for_workspace_file_and_commit_threads() {
+    let ctx = setup_clone!();
+    let head_oid = String::from_utf8(
+        std::process::Command::new("git")
+            .current_dir(&ctx.dir)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    let repo = git2::Repository::open(&ctx.dir).unwrap();
+    let ws = crate::threads::workspace::WorkspaceThreads::for_repo(&repo).unwrap();
+    ws.add_commit_comment(&head_oid, "", "initial commit", "why this commit?")
+        .unwrap();
+    let store_path = crate::threads::workspace::store_path_for_root(&ctx.dir);
+    let store: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&store_path).unwrap()).unwrap();
+    let commit_thread = store["threads"][0]["id"].as_str().unwrap().to_owned();
+
+    ws.send_message_with_label(
+        "@bot check commit",
+        Some(&commit_thread),
+        Some(DUMP_SEND_ENV_CMD),
+        None,
+    )
+    .unwrap();
+    let env = fs::read_to_string(ctx.dir.join(".env-dump")).unwrap();
+    assert_eq!(
+        env,
+        format!(
+            "branch=main\nagent=bot\ncommit={head_oid}\nthread={commit_thread}\ntarget=--workspace\n"
+        )
+    );
+
+    ws.add_comment("file-one", 1, "check this line").unwrap();
+    let store: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&store_path).unwrap()).unwrap();
+    let file_thread = store["threads"][1]["id"].as_str().unwrap().to_owned();
+
+    ws.send_message_with_label(
+        "check file",
+        Some(&file_thread),
+        Some(DUMP_SEND_ENV_CMD),
+        None,
+    )
+    .unwrap();
+    let env = fs::read_to_string(ctx.dir.join(".env-dump")).unwrap();
+    assert_eq!(
+        env,
+        format!("branch=main\nagent=\ncommit=\nthread={file_thread}\ntarget=--workspace\n")
+    );
+}
+
+/// Outside a git repository, `DELTA_TARGET` is `--root <shell-quoted-dir>` and `DELTA_BRANCH`,
+/// `DELTA_COMMIT`, and `DELTA_THREAD` are empty for a whole-workspace message.
+#[test]
+fn send_message_command_sets_env_outside_git_repo() {
+    let _ctx = setup_clone!();
+    let tmp = temp_dir::TempDir::new().unwrap();
+    let root = tmp.path().join("my project");
+    fs::create_dir(&root).unwrap();
+    let ws = crate::threads::workspace::WorkspaceThreads::new(root.clone(), None).unwrap();
+
+    ws.send_message_with_label("check this", None, Some(DUMP_SEND_ENV_CMD), None)
+        .unwrap();
+    let env = fs::read_to_string(root.join(".env-dump")).unwrap();
+    let canonical = root.canonicalize().unwrap();
+    let canonical_str = canonical.to_string_lossy();
+    let expected_root = shell_words::quote(&canonical_str);
+    assert_eq!(
+        env,
+        format!("branch=\nagent=\ncommit=\nthread=\ntarget=--root {expected_root}\n")
+    );
+}
+
 /// `&` picks the PR's files to show.
 #[test]
 fn the_file_picker_limits_a_prs_files() {
