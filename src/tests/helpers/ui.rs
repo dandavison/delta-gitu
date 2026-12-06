@@ -198,6 +198,16 @@ impl TestContext {
 
     /// Start gitu outside a git repository (e.g. `delta tui <file>`).
     pub fn init_app_without_repo(&mut self, args: Args) -> App {
+        self.init_app_without_repo_paged(args, None)
+    }
+
+    /// Start gitu paging a patch outside a git repository (e.g. `diff -u a b | delta tui`).
+    pub fn init_app_with_patch_without_repo(&mut self, args: Args, patch: String) -> App {
+        let paged = self.piped(patch, None);
+        self.init_app_without_repo_paged(args, Some(paged))
+    }
+
+    fn init_app_without_repo_paged(&mut self, args: Args, paged: Option<Paged>) -> App {
         let args = Args {
             debug: self.debug,
             ..args
@@ -208,7 +218,7 @@ impl TestContext {
             &args,
             Arc::clone(&self.config),
             false,
-            None,
+            paged,
         )
         .unwrap();
         app.redraw_now(&mut self.term).unwrap();

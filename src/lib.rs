@@ -180,6 +180,7 @@ pub fn run(config: Arc<Config>, args: &cli::Args, term: &mut Term) -> Res<i32> {
     log::debug!("Opening repo");
     let repo: Option<Repository> = match &args.file {
         Some(file) => open_repo_for_file(file).ok(),
+        None if paging => open_repo_from_env().ok(),
         None => Some(open_repo_from_env()?),
     };
     let config_dir = match &repo {
@@ -201,7 +202,7 @@ pub fn run(config: Arc<Config>, args: &cli::Args, term: &mut Term) -> Res<i32> {
     let piped = paging
         .then(|| {
             read_piped_input(
-                git_argv,
+                repo.is_some().then_some(git_argv).flatten(),
                 repo.as_ref().and_then(Repository::workdir),
                 config.general.max_input_bytes,
             )

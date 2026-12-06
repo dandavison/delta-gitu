@@ -2616,3 +2616,120 @@ fn the_file_picker_lists_files_of_git_log_with_bare_path() {
     );
     assert!(!picker.contains("add README.md"), "{buffer}");
 }
+
+/// Paging a piped unified diff outside a git repository renders the diff, supports folding, and
+/// lets `.` open the file in the workspace.
+#[test]
+fn piped_diff_works_without_a_git_repo() {
+    let mut ctx = setup_clone!();
+    let standalone = std::env::temp_dir().join(format!(
+        "gitu-pager-no-repo-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&standalone).unwrap();
+    fs::write(standalone.join("notes.md"), "line one\nchanged line\n").unwrap();
+
+    let patch = "\
+diff --git a/notes.md b/notes.md
+index 1111111..2222222 100644
+--- a/notes.md
++++ b/notes.md
+@@ -1,2 +1,2 @@
+ line one
+-old line
++changed line
+"
+    .to_owned();
+
+    let args = crate::cli::try_parse_with(
+        <crate::cli::Args as clap::CommandFactory>::command(),
+        ["gitu", "--root", standalone.to_str().unwrap()],
+    )
+    .unwrap();
+    let mut app = ctx.init_app_with_patch_without_repo(args, patch);
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("+changed line"), "{screen}");
+
+    // `.` on the diff line opens the working-tree file whole at that line.
+    ctx.update(&mut app, keys("/changed line<enter>."));
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("line one"), "{screen}");
+    assert!(screen.contains("changed line"), "{screen}");
+    assert!(!screen.contains("@@"), "{screen}");
+
+    let _ = fs::remove_dir_all(&standalone);
+}
+
+/// Paging a piped unified diff outside a git repository attaches workspace threads when
+/// experimental features are enabled, so comments and agent messages work on the diff.
+#[test]
+fn piped_diff_takes_workspace_comments_without_a_git_repo() {
+    let mut ctx = setup_clone!();
+    ctx.config().general.experimental = true;
+    let standalone = std::env::temp_dir().join(format!(
+        "gitu-pager-comments-no-repo-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&standalone).unwrap();
+    fs::write(standalone.join("notes.md"), "line one\nchanged line\n").unwrap();
+
+    let patch = "\
+diff --git a/notes.md b/notes.md
+index 1111111..2222222 100644
+--- a/notes.md
++++ b/notes.md
+@@ -1,2 +1,2 @@
+ line one
+-old line
++changed line
+"
+    .to_owned();
+
+    let root_str = standalone.to_str().unwrap();
+    let args = crate::cli::try_parse_with(
+        <crate::cli::Args as clap::CommandFactory>::command(),
+        ["gitu", "--root", root_str],
+    )
+    .unwrap();
+    let mut app = ctx.init_app_with_patch_without_repo(args, patch);
+    ctx.update(
+        &mut app,
+        keys("/changed line<enter>icheck this<ctrl+s>/check<enter>@<enter>"),
+    );
+
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("check this"), "{screen}");
+
+    let shown = super::local_pr::review_cli(&standalone, &["show", "--root", root_str]);
+    assert!(shown.contains("notes.md:2"), "{shown}");
+    assert!(shown.contains("check this"), "{shown}");
+
+    let listened = super::local_pr::review_cli(&standalone, &["listen", "--root", root_str]);
+    assert!(listened.contains("check this"), "{listened}");
+    assert!(listened.contains("--root "), "{listened}");
+
+    let _ = fs::remove_dir_all(&standalone);
+}
+
+/// Paging unstructured (non-diff) text outside a git repository renders it cleanly.
+#[test]
+fn piped_unstructured_text_works_without_a_git_repo() {
+    let mut ctx = setup_clone!();
+    let mut app = ctx.init_app_with_patch_without_repo(
+        crate::cli::Args::default(),
+        "hello plain text\n".to_owned(),
+    );
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("hello plain text"), "{screen}");
+    // Pressing refresh or quitting shouldn't panic without a repo.
+    ctx.update(&mut app, keys("q"));
+    assert!(app.state.quit);
+}

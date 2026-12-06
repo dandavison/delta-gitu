@@ -183,12 +183,23 @@ impl App {
                 resolve_file_target(repo.as_deref(), args.root.as_deref(), file)?;
             (Some(root), Some((disk_path, display_path)))
         } else {
-            (
-                repo.as_deref()
-                    .and_then(Repository::workdir)
-                    .map(std::path::Path::to_path_buf),
-                None,
-            )
+            let root = repo
+                .as_deref()
+                .and_then(Repository::workdir)
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| {
+                    piped.as_ref().and_then(|_| {
+                        args.root
+                            .as_deref()
+                            .map(|r| std::fs::canonicalize(r).unwrap_or_else(|_| r.to_path_buf()))
+                            .or_else(|| {
+                                std::env::current_dir()
+                                    .ok()
+                                    .map(|d| std::fs::canonicalize(&d).unwrap_or(d))
+                            })
+                    })
+                });
+            (root, None)
         };
         let config_dir = repo
             .as_deref()
@@ -228,7 +239,8 @@ impl App {
             _ if let Some(paged) = piped => {
                 vec![screen::pager::create(
                     Arc::clone(&config),
-                    require_repo()?,
+                    repo.clone(),
+                    workspace_root.clone(),
                     params,
                     paged,
                 )?]

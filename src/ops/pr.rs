@@ -689,6 +689,17 @@ pub(crate) fn open_workspace_threads(
     Ok((threads, decorator))
 }
 
+/// Open workspace threads for `root` without a git repository, returning the threads handle and
+/// its screen decorator.
+pub(crate) fn open_workspace_threads_for_root(
+    root: std::path::PathBuf,
+) -> Res<(Rc<OpenThreads>, screen::pager::Decorate)> {
+    let backend = WorkspaceThreads::new(root.clone(), None)?;
+    let threads = Rc::new(OpenThreads::for_workspace(Rc::new(backend))?);
+    let decorator = workspace_decorator(Rc::clone(&threads), root);
+    Ok((threads, decorator))
+}
+
 /// Attach `repo`'s workspace threads to `screen` and decorate its rows with them.
 pub(crate) fn attach_workspace_threads(
     screen: &mut screen::Screen,

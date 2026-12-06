@@ -39,11 +39,12 @@ pub struct Paged {
 
 pub(crate) fn create(
     config: Arc<Config>,
-    repo: Rc<Repository>,
+    repo: Option<Rc<Repository>>,
+    workspace_root: Option<std::path::PathBuf>,
     params: RenderParams,
     paged: Paged,
 ) -> Res<Screen> {
-    create_decorated(config, repo, params, paged, None)
+    create_decorated(config, repo, workspace_root, params, paged, None)
 }
 
 /// Rows of gitu's own added to those built from the output, each time they are
@@ -53,20 +54,31 @@ pub(crate) type Decorate = Rc<dyn Fn(&RenderParams, Vec<Item>) -> Vec<Item>>;
 
 fn create_decorated(
     config: Arc<Config>,
-    repo: Rc<Repository>,
+    repo: Option<Rc<Repository>>,
+    workspace_root: Option<std::path::PathBuf>,
     params: RenderParams,
     paged: Paged,
     decorate: Option<Decorate>,
 ) -> Res<Screen> {
     let source = Source::of(paged, &config.general.hide);
-    let workspace = if decorate.is_none()
-        && config.general.experimental
-        && repo.workdir().is_some()
-        && source
-            .git_command()
-            .is_some_and(|git| git.borrow().is_workdir_diff(&repo))
-    {
-        Some(crate::ops::pr::open_workspace_threads(&repo)?)
+    let workspace = if decorate.is_none() && config.general.experimental {
+        if let Some(repo) = repo.as_deref() {
+            if repo.workdir().is_some()
+                && source
+                    .git_command()
+                    .is_some_and(|git| git.borrow().is_workdir_diff(repo))
+            {
+                Some(crate::ops::pr::open_workspace_threads(repo)?)
+            } else {
+                None
+            }
+        } else if matches!(source, Source::Patch { .. })
+            && let Some(root) = workspace_root
+        {
+            Some(crate::ops::pr::open_workspace_threads_for_root(root)?)
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -74,7 +86,7 @@ fn create_decorated(
         Some((threads, decorator)) => (Some(threads), Some(decorator)),
         None => (None, decorate),
     };
-    let mut screen = of_source(config, Some(repo), params, source, decorate)?;
+    let mut screen = of_source(config, repo, params, source, decorate)?;
     if let Some(threads) = threads {
         screen.show_threads(threads);
     }
@@ -236,7 +248,8 @@ pub(crate) fn live_in(
 ) -> Res<Screen> {
     create(
         config,
-        repo,
+        Some(repo),
+        None,
         params,
         Paged {
             text: String::new(),
@@ -871,7 +884,8 @@ mod tests {
     fn screen_of(ctx: &RepoTestContext, patch: &str) -> Screen {
         create(
             Arc::new(config::init_test_config().unwrap()),
-            Rc::new(Repository::open(&ctx.dir).unwrap()),
+            Some(Rc::new(Repository::open(&ctx.dir).unwrap())),
+            None,
             RenderParams {
                 size: (80, 20),
                 features: Rc::from([]),
@@ -1266,7 +1280,8 @@ mod tests {
 
         create(
             Arc::new(config::init_test_config().unwrap()),
-            Rc::new(Repository::open(&ctx.dir).unwrap()),
+            Some(Rc::new(Repository::open(&ctx.dir).unwrap())),
+            None,
             RenderParams {
                 size: (80, 20),
                 features: Rc::from([]),
