@@ -224,6 +224,39 @@ impl<W: Write> CrosstermWriter<W> {
         Ok(())
     }
 
+    fn queue_setup_sequences(&mut self, mouse_support: bool, _in_tmux: bool) -> io::Result<()> {
+        self.buf.queue(EnterAlternateScreen)?;
+        self.buf.queue(cursor::Hide)?;
+        if mouse_support {
+            self.buf.queue(EnableMouseCapture)?;
+        }
+        // A paste arrives whole rather than as keys, for a comment box to take.
+        self.buf.queue(EnableBracketedPaste)?;
+        // Ask modern terminals to distinguish shift+enter from enter.
+        self.buf.queue(PushKeyboardEnhancementFlags(
+            KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES,
+        ))?;
+        Ok(())
+    }
+
+    fn queue_reset_sequences(
+        &mut self,
+        mouse_support: bool,
+        leave_alt_screen: bool,
+        _in_tmux: bool,
+    ) -> io::Result<()> {
+        if mouse_support {
+            self.buf.queue(DisableMouseCapture)?;
+        }
+        self.buf.queue(PopKeyboardEnhancementFlags)?;
+        self.buf.queue(DisableBracketedPaste)?;
+        self.buf.queue(cursor::Show)?;
+        if leave_alt_screen {
+            self.buf.queue(LeaveAlternateScreen)?;
+        }
+        Ok(())
+    }
+
     fn flush(&mut self) -> io::Result<()> {
         if !self.buf.is_empty() {
             self.out.write_all(&self.buf)?;
@@ -539,17 +572,10 @@ impl TermBackend {
         match self {
             TermBackend::Crossterm(crossterm_backend) => {
                 enable_raw_mode()?;
-                crossterm_backend.buf.queue(EnterAlternateScreen)?;
-                crossterm_backend.buf.queue(cursor::Hide)?;
-                if config.general.mouse_support {
-                    crossterm_backend.buf.queue(EnableMouseCapture)?;
-                }
-                // A paste arrives whole rather than as keys, for a comment box to take.
-                crossterm_backend.buf.queue(EnableBracketedPaste)?;
-                // Ask modern terminals to distinguish shift+enter from enter.
-                crossterm_backend.buf.queue(PushKeyboardEnhancementFlags(
-                    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES,
-                ))?;
+                crossterm_backend.queue_setup_sequences(
+                    config.general.mouse_support,
+                    std::env::var_os("TMUX").is_some(),
+                )?;
             }
             TermBackend::Test { .. } => {}
         }
@@ -571,13 +597,11 @@ impl TermBackend {
         let _turn = take_turn(&turns);
         match self {
             TermBackend::Crossterm(crossterm_backend) => {
-                if config.general.mouse_support {
-                    crossterm_backend.buf.queue(DisableMouseCapture)?;
-                }
-                crossterm_backend.buf.queue(PopKeyboardEnhancementFlags)?;
-                crossterm_backend.buf.queue(DisableBracketedPaste)?;
-                crossterm_backend.buf.queue(cursor::Show)?;
-                crossterm_backend.buf.queue(LeaveAlternateScreen)?;
+                crossterm_backend.queue_reset_sequences(
+                    config.general.mouse_support,
+                    true,
+                    std::env::var_os("TMUX").is_some(),
+                )?;
                 disable_raw_mode()?;
             }
             TermBackend::Test { .. } => {}
@@ -630,12 +654,11 @@ impl TermBackend {
         let _turn = take_turn(&turns);
         match self {
             TermBackend::Crossterm(crossterm_backend) => {
-                if config.general.mouse_support {
-                    crossterm_backend.buf.queue(DisableMouseCapture)?;
-                }
-                crossterm_backend.buf.queue(PopKeyboardEnhancementFlags)?;
-                crossterm_backend.buf.queue(DisableBracketedPaste)?;
-                crossterm_backend.buf.queue(cursor::Show)?;
+                crossterm_backend.queue_reset_sequences(
+                    config.general.mouse_support,
+                    false,
+                    std::env::var_os("TMUX").is_some(),
+                )?;
                 disable_raw_mode()?;
             }
             TermBackend::Test { .. } => {}
@@ -822,5 +845,34 @@ mod writer_tests {
         let frame2 = String::from_utf8(w.out.bytes).unwrap();
         assert!(frame2.contains("\x1b[1;1H"), "{frame2:?}");
         assert!(frame2.contains("\x1b[0m"), "{frame2:?}");
+    }
+
+    #[test]
+    fn tmux_enables_and_disables_modify_other_keys() {
+        let mut w = CrosstermWriter::new(CountingWriter::default());
+        w.queue_setup_sequences(false, true).unwrap();
+        w.flush().unwrap();
+        let setup_tmux = String::from_utf8(std::mem::take(&mut w.out.bytes)).unwrap();
+        assert!(setup_tmux.contains("\x1b[>4;1m"), "{setup_tmux:?}");
+
+        w.queue_reset_sequences(false, true, true).unwrap();
+        w.flush().unwrap();
+        let reset_tmux = String::from_utf8(std::mem::take(&mut w.out.bytes)).unwrap();
+        assert!(reset_tmux.contains("\x1b[>4;0m"), "{reset_tmux:?}");
+
+        w.queue_reset_sequences(false, false, true).unwrap();
+        w.flush().unwrap();
+        let reset_alt_tmux = String::from_utf8(std::mem::take(&mut w.out.bytes)).unwrap();
+        assert!(reset_alt_tmux.contains("\x1b[>4;0m"), "{reset_alt_tmux:?}");
+
+        w.queue_setup_sequences(false, false).unwrap();
+        w.flush().unwrap();
+        let setup_plain = String::from_utf8(std::mem::take(&mut w.out.bytes)).unwrap();
+        assert!(!setup_plain.contains("\x1b[>4;1m"), "{setup_plain:?}");
+
+        w.queue_reset_sequences(false, true, false).unwrap();
+        w.flush().unwrap();
+        let reset_plain = String::from_utf8(std::mem::take(&mut w.out.bytes)).unwrap();
+        assert!(!reset_plain.contains("\x1b[>4;0m"), "{reset_plain:?}");
     }
 }
