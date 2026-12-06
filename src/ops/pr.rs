@@ -1448,6 +1448,7 @@ pub(crate) fn send_named_prompt(app: &mut App, term: &mut Term, name: &str) -> R
         app.state.config.general.send_message_command.as_deref(),
         Some(name),
     )?;
+    app.screen_mut().redecorate();
     app.display_info("Message sent");
     Ok(())
 }
@@ -1747,6 +1748,7 @@ impl OpTrait for MessageAgent {
                 thread.as_deref(),
                 app.state.config.general.send_message_command.as_deref(),
             )?;
+            app.screen_mut().redecorate();
             app.display_info(sent_confirmation(&body));
             Ok(())
         }))
