@@ -3573,13 +3573,13 @@ fn answer_markdown(head: &str, base: &str, thread: Option<&str>, to: Option<&str
              progress replaces the last, and your reply replaces it:\n\n\
              ```sh\n\
              delta tui threads progress {thread} --head {head} --base {base} --agent {agent_name} <<'EOF'\n\
-             🤖 <your progress>\n\
+             <your progress>\n\
              EOF\n\
              ```\n\
              \nTo answer, reply in the thread, local-only, with the reply on stdin:\n\n\
              ```sh\n\
              delta tui threads reply {thread} --head {head} --base {base} --local --agent {agent_name} <<'EOF'\n\
-             🤖 <your reply>\n\
+             <your reply>\n\
              EOF\n\
              ```\n"
         ),
@@ -3595,7 +3595,7 @@ fn answer_markdown(head: &str, base: &str, thread: Option<&str>, to: Option<&str
              \nTo answer an existing thread, reply local-only with the reply on stdin:\n\n\
              ```sh\n\
              delta tui threads reply <thread-id> --head {head} --base {base} --local --agent {agent_name} <<'EOF'\n\
-             🤖 <your reply>\n\
+             <your reply>\n\
              EOF\n\
              ```\n"
         ),

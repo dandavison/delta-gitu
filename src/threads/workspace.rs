@@ -580,13 +580,13 @@ impl WorkspaceThreads {
                  replaces the last, and your reply replaces it:\n\n\
                  ```sh\n\
                  delta tui threads progress {thread} {target} --agent {agent_name} <<'EOF'\n\
-                 🤖 <your progress>\n\
+                 <your progress>\n\
                  EOF\n\
                  ```\n\
                  \nTo answer, {what}, with the reply on stdin:\n\n\
                  ```sh\n\
                  delta tui threads reply {thread} {target} --agent {agent_name} <<'EOF'\n\
-                 🤖 <your reply>\n\
+                 <your reply>\n\
                  EOF\n\
                  ```\n"
             );

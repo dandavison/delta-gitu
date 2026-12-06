@@ -55,8 +55,6 @@ Rules:
   it only if the person asks for a PR.
 - Don't push or pull the branch, though sync or another command says to, unless the person asks
   you to.
-- Start each comment with 🤖. Posted comments appear on GitHub under the person's name, where
-  only the 🤖 shows that an agent wrote them.
 - Edit, delete and move only your own comments, unless the person asks you to, though nothing
   stops you changing theirs.
 
@@ -86,7 +84,7 @@ delta tui threads show --head <branch> --base <branch>
 
    ```sh
    delta tui threads comment --agent <your-name> --path <path> --line <line> <<'EOF'
-   🤖 This returns before the lock is released.
+   This returns before the lock is released.
    EOF
    ```
 
@@ -95,7 +93,7 @@ delta tui threads show --head <branch> --base <branch>
 
    ```sh
    delta tui threads comment --agent <your-name> --path <path> --line <line> --side old <<'EOF'
-   🤖 This check is still needed.
+   This check is still needed.
    EOF
    ```
 
@@ -107,7 +105,7 @@ delta tui threads show --head <branch> --base <branch>
 
    ```sh
    delta tui threads comment --pr-body --line 2 --agent <your-name> <<'EOF'
-   🤖 This claim does not match the implementation.
+   This claim does not match the implementation.
    EOF
    ```
 
@@ -149,7 +147,7 @@ delta tui threads show --head <branch> --base <branch>
 
    ```sh
    delta tui threads reply <thread-id> --agent <your-name> --local <<'EOF'
-   🤖 Done in the latest commit: the lock is now released before returning.
+   Done in the latest commit: the lock is now released before returning.
    EOF
    ```
 
@@ -171,7 +169,7 @@ delta tui threads show --head <branch> --base <branch>
 
    ```sh
    delta tui threads edit <comment-id> <<'EOF'
-   🤖 This returns before the lock is released, on the error path.
+   This returns before the lock is released, on the error path.
    EOF
    ```
 
@@ -221,7 +219,7 @@ done so far, and what you are doing now, on stdin:
 
 ```sh
 delta tui threads progress <thread-id> --agent <your-name> <<'EOF'
-🤖 Found it: the lock is held across the early return. Fixing it now.
+Found it: the lock is held across the early return. Fixing it now.
 EOF
 ```
 
