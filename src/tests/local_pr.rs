@@ -3664,7 +3664,7 @@ fn syncing_posts_an_agents_draft_comments_too() {
         .map(|(_, body)| body.clone())
         .collect();
     bodies.sort();
-    assert_eq!(bodies, ["hello", "mine"]);
+    assert_eq!(bodies, ["[agent] hello", "mine"]);
 }
 
 /// With `refresh_on_file_change`, an agent's reply written while the PR is open

@@ -1280,6 +1280,17 @@ impl LocalBackend {
                 } else {
                     comment.body.clone()
                 };
+                let body = match &comment.agent {
+                    Some(agent) => {
+                        let prefix = format!("[{agent}] ");
+                        if body.starts_with(&prefix) {
+                            body
+                        } else {
+                            format!("{prefix}{body}")
+                        }
+                    }
+                    None => body,
+                };
                 comments.push(PostComment {
                     id: comment.id.clone(),
                     thread: thread.id.clone(),

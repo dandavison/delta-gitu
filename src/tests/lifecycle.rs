@@ -914,9 +914,11 @@ fn server_threads_body(threads: &[ServerThread], id: &str) -> String {
     model_text(body).to_owned()
 }
 
-/// A comment's text as the model has it: without the note that gitu starts a comment with when
-/// it posts it on its file because its line has gone, which says what the line was.
+/// A comment's text as the model has it: without the `[agent] ` prefix or the note that gitu
+/// starts a comment with when it posts it on its file because its line has gone, which says what
+/// the line was.
 fn model_text(body: &str) -> &str {
+    let body = body.strip_prefix("[agent] ").unwrap_or(body);
     match body.split_once("`\n\n") {
         Some((note, text)) if note.starts_with("On line ") => text,
         _ => body,

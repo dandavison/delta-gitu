@@ -816,15 +816,15 @@ fn an_agents_comment_reaches_github_as_written() {
             "--agent",
             "claude",
         ],
-        "🤖 on three",
+        "on three",
     )
     .unwrap();
 
     pr.review(&["sync"], "").unwrap();
 
-    assert_eq!(pr.pending_comments(), ["🤖 on three"]);
+    assert_eq!(pr.pending_comments(), ["[claude] on three"]);
     let comment = &pr.only_local_thread()["comments"][0];
-    assert_eq!(comment["body"], "🤖 on three", "{comment}");
+    assert_eq!(comment["body"], "[claude] on three", "{comment}");
     assert_eq!(comment["agent"], serde_json::Value::Null, "{comment}");
 }
 
