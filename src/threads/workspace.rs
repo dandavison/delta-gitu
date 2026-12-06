@@ -6,10 +6,11 @@ use super::{
     Comment, CommitResolutionCache, Side, Subject, Thread, ThreadsBackend, Working,
     store::{
         ADDED_LOCAL, Anchor, CommitAnchor, HAS_REPLIES, ImportPayload, Lock, MarkdownThread,
-        StoredComment, StoredMessage, StoredThread, VERSION, build_anchor, locate, merge_imported,
-        message_matches_listener, message_recipients, new_id, prepare_import, quote_from_lines,
-        read_json, replace_unfinished, run_send_message_command_in, threads_markdown,
-        undeliver_messages, working_messages, write_json_locked,
+        SendMessageContext, StoredComment, StoredMessage, StoredThread, VERSION, build_anchor,
+        locate, merge_imported, message_matches_listener, message_recipients, new_id,
+        prepare_import, quote_from_lines, read_json, replace_unfinished,
+        run_send_message_command_in, threads_markdown, undeliver_messages, working_messages,
+        write_json_locked,
     },
 };
 use crate::{Res, error::Error, pr::remote::Consent};
@@ -667,13 +668,31 @@ impl WorkspaceThreads {
         command: Option<&str>,
         label: Option<&str>,
     ) -> Res<()> {
-        if let Some(thread) = thread
-            && !self.read_file()?.threads.iter().any(|t| t.id == thread)
-        {
-            return Err(Error::Threads(format!(
-                "Couldn't send the message: no thread {thread}"
-            )));
-        }
+        let commit = match thread {
+            Some(tid) => {
+                let file = self.read_file()?;
+                let Some(t) = file.threads.iter().find(|t| t.id == tid) else {
+                    return Err(Error::Threads(format!(
+                        "Couldn't send the message: no thread {tid}"
+                    )));
+                };
+                if t.subject == Subject::Commit {
+                    t.anchor
+                        .commit_anchor
+                        .as_ref()
+                        .map(|c| c.oid.as_str())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            (!t.anchor.commit.is_empty()).then_some(t.anchor.commit.as_str())
+                        })
+                        .map(str::to_owned)
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        let target = self.target_flag();
         let now = chrono::Local::now().fixed_offset();
         let mut to_store = Vec::new();
         for to in message_recipients(body)? {
@@ -687,10 +706,16 @@ impl WorkspaceThreads {
                         thread: thread.map(str::to_owned),
                         to: to.clone(),
                     };
+                    let ctx = SendMessageContext {
+                        branch: self.branch.as_deref(),
+                        agent: to.as_deref(),
+                        commit: commit.as_deref(),
+                        thread,
+                        target: &target,
+                    };
                     run_send_message_command_in(
                         &self.root,
-                        self.branch.as_deref(),
-                        to.as_deref(),
+                        &ctx,
                         command,
                         &self.message_markdown(&message)?,
                     )?;

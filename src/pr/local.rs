@@ -17,10 +17,11 @@ use super::{
 use crate::threads::{
     store::{
         ADDED_LOCAL, Anchor, HAS_REPLIES, ImportPayload, Lock, MarkdownThread, QUOTE_CONTEXT,
-        Quote, StoredComment, StoredMessage, StoredThread, VERSION, build_anchor,
-        finish_pr_messages, locate, merge_imported, message_matches_listener, message_recipients,
-        new_id, prepare_import, replace_unfinished, run_send_message_command_in, set_pr_progress,
-        threads_markdown, undeliver_messages, working_messages, write_json_locked,
+        Quote, SendMessageContext, StoredComment, StoredMessage, StoredThread, VERSION,
+        build_anchor, finish_pr_messages, locate, merge_imported, message_matches_listener,
+        message_recipients, new_id, prepare_import, replace_unfinished,
+        run_send_message_command_in, set_pr_progress, threads_markdown, undeliver_messages,
+        working_messages, write_json_locked,
     },
     workspace::{WorkspaceMessage, WorkspaceThreads},
 };
@@ -2113,6 +2114,8 @@ impl LocalBackend {
                     self.run_send_message_command(
                         command,
                         to.as_deref(),
+                        &version.head.to_string(),
+                        thread,
                         &self.message_markdown(&message)?,
                     )?;
                     Some(now)
@@ -2139,15 +2142,29 @@ impl LocalBackend {
     }
 
     /// Run `command`, `send-message-command`, in the repository's root, with `{branch}` and
-    /// `{agent}` filled in and `message` on its stdin.
+    /// `{agent}` filled in, `DELTA_*` environment variables set, and `message` on stdin.
     fn run_send_message_command(
         &self,
         command: &str,
         agent: Option<&str>,
+        commit: &str,
+        thread: Option<&str>,
         message: &str,
     ) -> Res<()> {
         let dir = self.repo.workdir().ok_or(Error::NoRepoWorkdir)?;
-        run_send_message_command_in(dir, Some(&self.head), agent, command, message)
+        let target = format!(
+            "--head {} --base {}",
+            shell_words::quote(&self.head),
+            shell_words::quote(&self.base)
+        );
+        let ctx = SendMessageContext {
+            branch: Some(&self.head),
+            agent,
+            commit: Some(commit),
+            thread,
+            target: &target,
+        };
+        run_send_message_command_in(dir, &ctx, command, message)
     }
 
     /// The messages to agents matching `agent` that no `listen` has printed, marked printed.
