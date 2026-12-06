@@ -224,7 +224,7 @@ impl<W: Write> CrosstermWriter<W> {
         Ok(())
     }
 
-    fn queue_setup_sequences(&mut self, mouse_support: bool, _in_tmux: bool) -> io::Result<()> {
+    fn queue_setup_sequences(&mut self, mouse_support: bool, in_tmux: bool) -> io::Result<()> {
         self.buf.queue(EnterAlternateScreen)?;
         self.buf.queue(cursor::Hide)?;
         if mouse_support {
@@ -236,6 +236,11 @@ impl<W: Write> CrosstermWriter<W> {
         self.buf.queue(PushKeyboardEnhancementFlags(
             KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES,
         ))?;
+        if in_tmux {
+            // tmux ignores Kitty keyboard enhancement flags and requires xterm
+            // modifyOtherKeys mode 1 to forward shift+enter under `extended-keys on`.
+            self.buf.extend_from_slice(b"\x1b[>4;1m");
+        }
         Ok(())
     }
 
@@ -243,10 +248,13 @@ impl<W: Write> CrosstermWriter<W> {
         &mut self,
         mouse_support: bool,
         leave_alt_screen: bool,
-        _in_tmux: bool,
+        in_tmux: bool,
     ) -> io::Result<()> {
         if mouse_support {
             self.buf.queue(DisableMouseCapture)?;
+        }
+        if in_tmux {
+            self.buf.extend_from_slice(b"\x1b[>4;0m");
         }
         self.buf.queue(PopKeyboardEnhancementFlags)?;
         self.buf.queue(DisableBracketedPaste)?;
