@@ -2007,6 +2007,7 @@ impl OpTrait for CancelAgent {
             });
             if let Some(running) = target_running {
                 running.spawned.cancel();
+                app.display_info("Cancelling agent...");
             }
             Ok(())
         }))
