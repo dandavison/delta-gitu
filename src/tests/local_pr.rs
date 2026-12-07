@@ -4777,6 +4777,208 @@ fn send_message_command_sets_env_outside_git_repo() {
     );
 }
 
+/// JSONL `progress` and `reply` events written to stdout by `send-message-command` update the
+/// thread in-band and mark the message done.
+#[test]
+fn send_message_command_streams_jsonl_progress_and_reply() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    with_send_message_command(
+        &mut ctx,
+        concat!(
+            "cat > /dev/null; ",
+            "printf '%s\\n' ",
+            "'{\"type\":\"progress\",\"body\":\"Reading code...\",\"agent\":\"claude:abc\"}' ",
+            "'{\"type\":\"reply\",\"body\":\"Looks good!\",\"agent\":\"claude:abc\"}'"
+        ),
+    );
+    let mut app = init_app(&mut ctx);
+    ctx.update(&mut app, keys("RR/new<enter>ihello<ctrl+s>/hello<enter>"));
+
+    ctx.update(&mut app, keys("@review this<enter>"));
+
+    let file = review_file(&ctx);
+    let comments = file["threads"][0]["comments"].as_array().unwrap();
+    assert_eq!(comments.len(), 2, "{file}");
+    assert_eq!(comments[1]["body"].as_str(), Some("Looks good!"), "{file}");
+    assert_eq!(
+        comments[1]["agent"].as_str(),
+        Some("claude:abc"),
+        "{file}"
+    );
+    assert!(
+        !comments[1]["unfinished"].as_bool().unwrap_or(false),
+        "{file}"
+    );
+    assert!(
+        file["messages"][0]["done_at"].is_string(),
+        "message should be marked done after reply: {file}"
+    );
+    assert!(
+        !app.screen().threads.as_ref().unwrap().pulsing.get(),
+        "pulsing should stop after reply"
+    );
+}
+
+/// Non-JSON stdout from a succeeding `send-message-command` is posted as the thread reply.
+#[test]
+fn send_message_command_posts_plain_text_stdout_as_reply() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    with_send_message_command(&mut ctx, "cat > /dev/null; echo 'Plain text answer'");
+    let mut app = init_app(&mut ctx);
+    ctx.update(&mut app, keys("RR/new<enter>ihello<ctrl+s>/hello<enter>"));
+
+    ctx.update(&mut app, keys("@question<enter>"));
+
+    let file = review_file(&ctx);
+    let comments = file["threads"][0]["comments"].as_array().unwrap();
+    assert_eq!(comments.len(), 2, "{file}");
+    assert_eq!(
+        comments[1]["body"].as_str(),
+        Some("Plain text answer"),
+        "{file}"
+    );
+    assert!(
+        file["messages"][0]["done_at"].is_string(),
+        "message should be marked done after plain-text reply: {file}"
+    );
+}
+
+/// In async mode, `send-message-command` does not block the TUI; streamed `progress` appears on
+/// screen while the command runs, and `reply` replaces it when the command finishes.
+#[test]
+fn send_message_command_runs_asynchronously_and_shows_progress_before_completion() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    with_send_message_command(
+        &mut ctx,
+        concat!(
+            "cat > /dev/null; ",
+            "printf '%s\\n' '{\"type\":\"progress\",\"body\":\"Working on it...\",\"agent\":\"bot\"}'; ",
+            "while [ ! -f .release ]; do sleep 0.02; done; ",
+            "printf '%s\\n' '{\"type\":\"reply\",\"body\":\"All done!\",\"agent\":\"bot\"}'"
+        ),
+    );
+    let mut app = ctx.init_app_streaming_with_args(Default::default());
+    // Wait for initial screen to finish streaming.
+    for _ in 0..50 {
+        ctx.update(&mut app, vec![crossterm::event::Event::FocusGained]);
+        if !app.screen().is_drawing() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    ctx.update(&mut app, keys("RR"));
+    for _ in 0..50 {
+        ctx.update(&mut app, vec![crossterm::event::Event::FocusGained]);
+        if !app.screen().is_drawing() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    ctx.update(&mut app, keys("/new<enter>ihello<ctrl+s>/hello<enter>@go<enter>"));
+
+    let mut saw_progress = false;
+    for _ in 0..100 {
+        ctx.update(&mut app, vec![crossterm::event::Event::FocusGained]);
+        if super::pr::screen_text(&ctx).contains("Working on it...") {
+            saw_progress = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        saw_progress,
+        "progress should appear while command is running: {}",
+        super::pr::screen_text(&ctx)
+    );
+
+    fs::write(ctx.dir.join(".release"), "").unwrap();
+
+    let mut saw_reply = false;
+    for _ in 0..100 {
+        ctx.update(&mut app, vec![crossterm::event::Event::FocusGained]);
+        if super::pr::screen_text(&ctx).contains("All done!") {
+            saw_reply = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        saw_reply,
+        "reply should appear after command finishes: {}",
+        super::pr::screen_text(&ctx)
+    );
+    assert!(!super::pr::screen_text(&ctx).contains("Working on it..."));
+}
+
+/// Pressing `ctrl+c` on a thread with an active `send-message-command` sends `SIGTERM` to the
+/// command, clears unfinished progress, and stops pulsing.
+#[test]
+fn cancel_agent_sends_sigterm_and_clears_progress() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    with_send_message_command(
+        &mut ctx,
+        concat!(
+            "cat > /dev/null; ",
+            "trap 'echo got-term > .got-term; exit 143' TERM; ",
+            "printf '%s\\n' '{\"type\":\"progress\",\"body\":\"Still working...\",\"agent\":\"bot\"}'; ",
+            "while true; do sleep 0.05; done"
+        ),
+    );
+    let mut app = ctx.init_app_streaming_with_args(Default::default());
+    for _ in 0..50 {
+        ctx.update(&mut app, vec![crossterm::event::Event::FocusGained]);
+        if !app.screen().is_drawing() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    ctx.update(&mut app, keys("RR"));
+    for _ in 0..50 {
+        ctx.update(&mut app, vec![crossterm::event::Event::FocusGained]);
+        if !app.screen().is_drawing() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    ctx.update(&mut app, keys("/new<enter>ihello<ctrl+s>/hello<enter>@go<enter>"));
+
+    let mut saw_progress = false;
+    for _ in 0..100 {
+        ctx.update(&mut app, vec![crossterm::event::Event::FocusGained]);
+        if super::pr::screen_text(&ctx).contains("Still working...") {
+            saw_progress = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(saw_progress, "{}", super::pr::screen_text(&ctx));
+
+    ctx.update(&mut app, keys("<ctrl+c>"));
+    let mut got_term = false;
+    for _ in 0..100 {
+        ctx.update(&mut app, vec![crossterm::event::Event::FocusGained]);
+        if ctx.dir.join(".got-term").exists()
+            && !super::pr::screen_text(&ctx).contains("Still working...")
+        {
+            got_term = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        got_term,
+        "SIGTERM should stop command and clear progress: {}",
+        super::pr::screen_text(&ctx)
+    );
+    let file = review_file(&ctx);
+    assert_eq!(file["threads"][0]["comments"].as_array().unwrap().len(), 1, "{file}");
+    assert!(file["messages"][0]["done_at"].is_string(), "{file}");
+}
+
 /// `&` picks the PR's files to show.
 #[test]
 fn the_file_picker_limits_a_prs_files() {
