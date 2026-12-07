@@ -4582,8 +4582,12 @@ fn send_message_command_is_given_the_message() {
     assert!(sent.starts_with("# Message from"), "{sent}");
     assert!(sent.contains("fix this"), "{sent}");
     assert!(
-        sent.contains(&format!("delta tui threads reply {thread} ")),
+        sent.contains("Answer directly in your response"),
         "{sent}"
+    );
+    assert!(
+        !sent.contains(&format!("delta tui threads reply {thread} ")),
+        "in-band thread message should not instruct the agent to run threads reply: {sent}"
     );
     delivered_at(&ctx, 0);
 }
@@ -4801,11 +4805,7 @@ fn send_message_command_streams_jsonl_progress_and_reply() {
     let comments = file["threads"][0]["comments"].as_array().unwrap();
     assert_eq!(comments.len(), 2, "{file}");
     assert_eq!(comments[1]["body"].as_str(), Some("Looks good!"), "{file}");
-    assert_eq!(
-        comments[1]["agent"].as_str(),
-        Some("claude:abc"),
-        "{file}"
-    );
+    assert_eq!(comments[1]["agent"].as_str(), Some("claude:abc"), "{file}");
     assert!(
         !comments[1]["unfinished"].as_bool().unwrap_or(false),
         "{file}"
@@ -4877,7 +4877,10 @@ fn send_message_command_runs_asynchronously_and_shows_progress_before_completion
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    ctx.update(&mut app, keys("/new<enter>ihello<ctrl+s>/hello<enter>@go<enter>"));
+    ctx.update(
+        &mut app,
+        keys("/new<enter>ihello<ctrl+s>/hello<enter>@go<enter>"),
+    );
 
     let mut saw_progress = false;
     for _ in 0..100 {
@@ -4944,7 +4947,10 @@ fn cancel_agent_sends_sigterm_and_clears_progress() {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    ctx.update(&mut app, keys("/new<enter>ihello<ctrl+s>/hello<enter>@go<enter>"));
+    ctx.update(
+        &mut app,
+        keys("/new<enter>ihello<ctrl+s>/hello<enter>@go<enter>"),
+    );
 
     let mut saw_progress = false;
     for _ in 0..100 {
@@ -4975,7 +4981,11 @@ fn cancel_agent_sends_sigterm_and_clears_progress() {
         super::pr::screen_text(&ctx)
     );
     let file = review_file(&ctx);
-    assert_eq!(file["threads"][0]["comments"].as_array().unwrap().len(), 1, "{file}");
+    assert_eq!(
+        file["threads"][0]["comments"].as_array().unwrap().len(),
+        1,
+        "{file}"
+    );
     assert!(file["messages"][0]["done_at"].is_string(), "{file}");
 }
 
