@@ -878,7 +878,7 @@ pub(crate) const NOT_EXPERIMENTAL: &str =
 /// The operations of experimental features (see [`GeneralConfig::experimental`]): code review,
 /// and messages to agents. `.`, opening a file whole, is not one, though only with them are its
 /// lines commented on.
-const EXPERIMENTAL_OPS: [Op; 8] = [
+const EXPERIMENTAL_OPS: [Op; 9] = [
     Op::OpenMenu(Menu::Pr),
     Op::ToggleViewed,
     Op::ShowOnGithub,
@@ -886,6 +886,7 @@ const EXPERIMENTAL_OPS: [Op; 8] = [
     Op::EditComment,
     Op::ToggleLocalOnly,
     Op::MessageAgent,
+    Op::CancelAgent,
     Op::PrToggleWalkthrough,
 ];
 

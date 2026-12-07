@@ -114,6 +114,8 @@ pub(crate) struct State {
     pub github: Arc<dyn crate::pr::github::GitHub>,
     /// GitHub being asked for a PR on screen (see [`App::ask_github`]).
     asking_github: Option<crate::ops::pr::AskingGitHub>,
+    /// Asynchronous `send-message-command` processes currently streaming progress/replies.
+    pub(crate) running_messages: Vec<crate::ops::pr::RunningMessage>,
 }
 
 pub struct App {
@@ -346,6 +348,7 @@ impl App {
                 inhibit_close_menu: false,
                 github,
                 asking_github: None,
+                running_messages: Vec::new(),
             },
         };
 
@@ -462,6 +465,9 @@ impl App {
 
         let answered = self.take_github_answer(false);
         self.handle_result(answered)?;
+
+        let streamed = self.poll_running_messages(false);
+        self.handle_result(streamed)?;
 
         // Its spinner turns.
         if self.state.pending_cmd.is_some() {
@@ -966,6 +972,27 @@ impl App {
         };
         let asked = self.state.asking_github.take().unwrap();
         crate::ops::pr::apply_answer(self, asked, answer)
+    }
+
+    /// Track newly spawned `send-message-command` processes, draining them synchronously when
+    /// async commands are disabled (unit tests).
+    pub(crate) fn start_running_messages(
+        &mut self,
+        started: Vec<crate::ops::pr::RunningMessage>,
+    ) -> Res<()> {
+        if started.is_empty() {
+            return Ok(());
+        }
+        self.state.running_messages.extend(started);
+        if !self.state.enable_async_cmds {
+            self.poll_running_messages(true)?;
+        }
+        Ok(())
+    }
+
+    /// Drain events from running `send-message-command` processes, updating threads in-band.
+    pub(crate) fn poll_running_messages(&mut self, wait: bool) -> Res<()> {
+        crate::ops::pr::poll_running_messages(self, wait)
     }
 
     pub(crate) fn handle_op(&mut self, op: Op, term: &mut Term) -> Res<()> {

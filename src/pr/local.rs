@@ -17,10 +17,10 @@ use super::{
 use crate::threads::{
     store::{
         ADDED_LOCAL, Anchor, HAS_REPLIES, ImportPayload, Lock, MarkdownThread, QUOTE_CONTEXT,
-        Quote, SendMessageContext, StoredComment, StoredMessage, StoredThread, VERSION,
-        build_anchor, finish_pr_messages, locate, merge_imported, message_matches_listener,
-        message_recipients, new_id, prepare_import, replace_unfinished,
-        run_send_message_command_in, set_pr_progress, threads_markdown, undeliver_messages,
+        Quote, SendMessageContext, StartedMessage, StoredComment, StoredMessage, StoredThread,
+        VERSION, build_anchor, finish_pr_messages, locate, merge_imported,
+        message_matches_listener, message_recipients, new_id, prepare_import, replace_unfinished,
+        set_pr_progress, spawn_send_message_command_in, threads_markdown, undeliver_messages,
         working_messages, write_json_locked,
     },
     workspace::{WorkspaceMessage, WorkspaceThreads},
@@ -2076,18 +2076,16 @@ impl LocalBackend {
             .update(|file| undeliver_messages(&mut file.messages, &ids))
     }
 
-    /// Send `body` to an agent, about the thread `thread`, or else the whole PR, as its diff is
-    /// in `version`: by running `command` with the message on its stdin, as `listen` would print
-    /// it, or, with no command, by leaving it for `delta tui review listen` to print. A message
-    /// that `command` fails to send is not recorded.
-    pub fn send_message_with_label(
+    /// Send `body` to an agent about `thread` (or the whole PR), tagged with `label`. When
+    /// `command` is `Some`, spawns it asynchronously and returns the running handles.
+    pub(crate) fn start_message_commands_with_label(
         &self,
         body: &str,
         thread: Option<&str>,
         version: &Version,
         command: Option<&str>,
         label: Option<&str>,
-    ) -> Res<()> {
+    ) -> Res<Vec<StartedMessage>> {
         if let Some(thread) = thread
             && !self.store.read()?.threads.iter().any(|t| t.id == thread)
         {
@@ -2097,6 +2095,14 @@ impl LocalBackend {
         }
         let now = chrono::Local::now().fixed_offset();
         let mut to_store = Vec::new();
+        let mut started = Vec::new();
+        let dir = self.repo.workdir().ok_or(Error::NoRepoWorkdir)?;
+        let target = format!(
+            "--head {} --base {}",
+            shell_words::quote(&self.head),
+            shell_words::quote(&self.base)
+        );
+        let commit_str = version.head.to_string();
         for to in message_recipients(body)? {
             let id = new_id();
             let delivered_at = match command {
@@ -2111,13 +2117,25 @@ impl LocalBackend {
                         to: to.clone(),
                         version: *version,
                     };
-                    self.run_send_message_command(
-                        command,
-                        to.as_deref(),
-                        &version.head.to_string(),
+                    let ctx = SendMessageContext {
+                        branch: Some(&self.head),
+                        agent: to.as_deref(),
+                        commit: Some(&commit_str),
                         thread,
+                        target: &target,
+                    };
+                    let spawned = spawn_send_message_command_in(
+                        dir,
+                        &ctx,
+                        command,
                         &self.message_markdown(&message)?,
                     )?;
+                    started.push(StartedMessage {
+                        message_id: id.clone(),
+                        thread_id: thread.map(str::to_owned),
+                        agent: to.clone(),
+                        spawned,
+                    });
                     Some(now)
                 }
                 None => None,
@@ -2127,7 +2145,7 @@ impl LocalBackend {
                 body: body.to_owned(),
                 thread: thread.map(str::to_owned),
                 to,
-                commit: version.head.to_string(),
+                commit: commit_str.clone(),
                 merge_base: version.merge_base.to_string(),
                 created_at: now,
                 delivered_at,
@@ -2138,33 +2156,103 @@ impl LocalBackend {
         }
         self.store.update(|file| {
             file.messages.extend(to_store);
+        })?;
+        Ok(started)
+    }
+
+    /// Record an in-band agent progress comment on `thread_id` (or PR status bar progress if `None`).
+    pub(crate) fn record_agent_progress(
+        &self,
+        thread_id: Option<&str>,
+        body: &str,
+        agent: &str,
+    ) -> Res<()> {
+        let Some(tid) = thread_id else {
+            return self.store.update(|file| {
+                set_pr_progress(&mut file.messages, "agent", body, Some(agent));
+            });
+        };
+        let comment = StoredComment {
+            id: new_id(),
+            review: None,
+            author: self.reviewer.clone(),
+            agent: Some(agent.to_owned()),
+            session: None,
+            body: body.to_owned(),
+            created_at: chrono::Local::now().fixed_offset(),
+            github: None,
+            url: None,
+            posting_since: None,
+            reactions: vec![],
+            unfinished: true,
+        };
+        self.store.update(|file| {
+            if let Some(thread) = file.threads.iter_mut().find(|t| t.id == tid) {
+                replace_unfinished(thread, comment);
+            }
         })
     }
 
-    /// Run `command`, `send-message-command`, in the repository's root, with `DELTA_*` environment
-    /// variables set and `message` on stdin.
-    fn run_send_message_command(
+    /// Record an in-band agent reply on `thread_id` (local-only) and mark `message_id` done.
+    pub(crate) fn record_agent_reply(
         &self,
-        command: &str,
-        agent: Option<&str>,
-        commit: &str,
-        thread: Option<&str>,
-        message: &str,
+        thread_id: &str,
+        body: &str,
+        agent: &str,
+        message_id: &str,
     ) -> Res<()> {
-        let dir = self.repo.workdir().ok_or(Error::NoRepoWorkdir)?;
-        let target = format!(
-            "--head {} --base {}",
-            shell_words::quote(&self.head),
-            shell_words::quote(&self.base)
-        );
-        let ctx = SendMessageContext {
-            branch: Some(&self.head),
-            agent,
-            commit: Some(commit),
-            thread,
-            target: &target,
+        let comment = StoredComment {
+            id: new_id(),
+            review: None,
+            author: self.reviewer.clone(),
+            agent: Some(agent.to_owned()),
+            session: None,
+            body: body.to_owned(),
+            created_at: chrono::Local::now().fixed_offset(),
+            github: None,
+            url: None,
+            posting_since: None,
+            reactions: vec![],
+            unfinished: false,
         };
-        run_send_message_command_in(dir, &ctx, command, message)
+        let now = chrono::Local::now().fixed_offset();
+        self.store.update(|file| {
+            if let Some(thread) = file.threads.iter_mut().find(|t| t.id == thread_id) {
+                replace_unfinished(thread, comment);
+            }
+            if let Some(m) = file.messages.iter_mut().find(|m| m.id == message_id) {
+                m.done_at = Some(now);
+            }
+        })
+    }
+
+    /// Mark `message_id` done, optionally removing any unfinished progress comment on `thread_id`.
+    pub(crate) fn finish_message(
+        &self,
+        message_id: &str,
+        thread_id: Option<&str>,
+        remove_unfinished: bool,
+    ) -> Res<()> {
+        let now = chrono::Local::now().fixed_offset();
+        self.store.update(|file| {
+            if let Some(m) = file.messages.iter_mut().find(|m| m.id == message_id) {
+                m.done_at = Some(now);
+            }
+            if remove_unfinished
+                && let Some(tid) = thread_id
+                && let Some(thread) = file.threads.iter_mut().find(|t| t.id == tid)
+            {
+                thread.comments.retain(|c| !c.unfinished);
+            }
+        })
+    }
+
+    /// Remove `message_id` from the store (used when `send-message-command` fails before producing
+    /// any output).
+    pub(crate) fn discard_message(&self, message_id: &str) -> Res<()> {
+        self.store.update(|file| {
+            file.messages.retain(|m| m.id != message_id);
+        })
     }
 
     /// The messages to agents matching `agent` that no `listen` has printed, marked printed.

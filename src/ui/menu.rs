@@ -25,7 +25,7 @@ enum MenuValue<'a> {
 fn is_comment_op(op: &Op, data: &crate::item_data::ItemData) -> bool {
     use crate::item_data::ItemData;
     match op {
-        Op::WriteComment | Op::EditComment | Op::MessageAgent => true,
+        Op::WriteComment | Op::EditComment | Op::MessageAgent | Op::CancelAgent => true,
         Op::Discard | Op::Apply => matches!(
             data,
             ItemData::ReviewThread { .. } | ItemData::ReviewComment { .. }

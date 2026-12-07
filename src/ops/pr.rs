@@ -1316,39 +1316,267 @@ fn resolve_prompt_template(template: &str, workdir: &std::path::Path) -> Res<Str
     })
 }
 
+/// An in-flight `send-message-command` process tracked by [`App`].
+pub(crate) struct RunningMessage {
+    pub(crate) threads: Rc<OpenThreads>,
+    pub(crate) message_id: String,
+    pub(crate) thread_id: Option<String>,
+    pub(crate) agent: Option<String>,
+    pub(crate) spawned: crate::threads::store::SpawnedMessageCommand,
+    saw_output: bool,
+    replied: bool,
+}
+
+fn record_in_band_progress(
+    threads: &OpenThreads,
+    thread_id: Option<&str>,
+    body: &str,
+    agent: &str,
+) -> Res<()> {
+    if let Some(ws) = threads.backend.as_workspace() {
+        ws.record_agent_progress(thread_id, body, agent)
+    } else if let Some(local) = threads.backend.as_local() {
+        local.record_agent_progress(thread_id, body, agent)
+    } else {
+        Ok(())
+    }
+}
+
+fn record_in_band_reply(
+    threads: &OpenThreads,
+    thread_id: &str,
+    body: &str,
+    agent: &str,
+    message_id: &str,
+) -> Res<()> {
+    if let Some(ws) = threads.backend.as_workspace() {
+        ws.record_agent_reply(thread_id, body, agent, message_id)
+    } else if let Some(local) = threads.backend.as_local() {
+        local.record_agent_reply(thread_id, body, agent, message_id)
+    } else {
+        Ok(())
+    }
+}
+
+fn finish_in_band_message(
+    threads: &OpenThreads,
+    message_id: &str,
+    thread_id: Option<&str>,
+    remove_unfinished: bool,
+) -> Res<()> {
+    if let Some(ws) = threads.backend.as_workspace() {
+        ws.finish_message(message_id, thread_id, remove_unfinished)
+    } else if let Some(local) = threads.backend.as_local() {
+        local.finish_message(message_id, thread_id, remove_unfinished)
+    } else {
+        Ok(())
+    }
+}
+
+fn discard_in_band_message(threads: &OpenThreads, message_id: &str) -> Res<()> {
+    if let Some(ws) = threads.backend.as_workspace() {
+        ws.discard_message(message_id)
+    } else if let Some(local) = threads.backend.as_local() {
+        local.discard_message(message_id)
+    } else {
+        Ok(())
+    }
+}
+
+/// Drain events from running `send-message-command` processes, updating threads in-band.
+/// When `wait` is true (synchronous tests), blocks until every running command exits and returns
+/// the first command error.
+pub(crate) fn poll_running_messages(app: &mut App, wait: bool) -> Res<()> {
+    use crate::threads::store::{MessageStreamEvent, send_message_command_error};
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc::TryRecvError;
+
+    let mut running = std::mem::take(&mut app.state.running_messages);
+    let mut still_running = Vec::new();
+    let mut changed_threads: Vec<Rc<OpenThreads>> = Vec::new();
+    let mut first_error: Option<Error> = None;
+    let mut cancelled_any = false;
+
+    for mut item in running.drain(..) {
+        let mut exited = false;
+        let mut item_changed = false;
+        loop {
+            let next = if wait {
+                item.spawned.events.recv().ok()
+            } else {
+                match item.spawned.events.try_recv() {
+                    Ok(ev) => Some(ev),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        exited = true;
+                        break;
+                    }
+                }
+            };
+            let Some(ev) = next else {
+                exited = true;
+                break;
+            };
+            match ev {
+                MessageStreamEvent::Progress { body, agent } => {
+                    let label = agent
+                        .as_deref()
+                        .or(item.agent.as_deref())
+                        .unwrap_or("agent");
+                    let _ = record_in_band_progress(
+                        &item.threads,
+                        item.thread_id.as_deref(),
+                        &body,
+                        label,
+                    );
+                    item.saw_output = true;
+                    item_changed = true;
+                }
+                MessageStreamEvent::Reply { body, agent } => {
+                    if let Some(tid) = item.thread_id.as_deref() {
+                        let label = agent
+                            .as_deref()
+                            .or(item.agent.as_deref())
+                            .unwrap_or("agent");
+                        let _ = record_in_band_reply(
+                            &item.threads,
+                            tid,
+                            &body,
+                            label,
+                            &item.message_id,
+                        );
+                        item.saw_output = true;
+                        item.replied = true;
+                        item_changed = true;
+                    }
+                }
+                MessageStreamEvent::Exited {
+                    status,
+                    stderr,
+                    plain_stdout,
+                } => {
+                    exited = true;
+                    if item.spawned.cancelled.load(Ordering::SeqCst) {
+                        let _ = finish_in_band_message(
+                            &item.threads,
+                            &item.message_id,
+                            item.thread_id.as_deref(),
+                            true,
+                        );
+                        cancelled_any = true;
+                        item_changed = true;
+                    } else if !status.success() {
+                        if !item.saw_output {
+                            let _ = discard_in_band_message(&item.threads, &item.message_id);
+                        } else {
+                            let _ = finish_in_band_message(
+                                &item.threads,
+                                &item.message_id,
+                                item.thread_id.as_deref(),
+                                false,
+                            );
+                        }
+                        item_changed = true;
+                        let err = send_message_command_error(status, &stderr);
+                        if wait {
+                            if first_error.is_none() {
+                                first_error = Some(err);
+                            }
+                        } else {
+                            app.display_error(err.to_string());
+                        }
+                    } else if !item.replied
+                        && !plain_stdout.trim().is_empty()
+                        && let Some(tid) = item.thread_id.as_deref()
+                    {
+                        let label = item.agent.as_deref().unwrap_or("agent");
+                        let _ = record_in_band_reply(
+                            &item.threads,
+                            tid,
+                            plain_stdout.trim(),
+                            label,
+                            &item.message_id,
+                        );
+                        item_changed = true;
+                    }
+                    break;
+                }
+            }
+        }
+        if item_changed && !changed_threads.iter().any(|t| Rc::ptr_eq(t, &item.threads)) {
+            changed_threads.push(Rc::clone(&item.threads));
+        }
+        if !exited {
+            still_running.push(item);
+        }
+    }
+
+    app.state.running_messages = still_running;
+    for threads in changed_threads {
+        let _ = threads.reread_threads();
+        app.redecorate_pr(&threads);
+    }
+    if cancelled_any {
+        app.display_info("Agent cancelled");
+    }
+    if let Some(err) = first_error {
+        return Err(err);
+    }
+    Ok(())
+}
+
 /// Send `body` to an agent for `threads` (whether workspace files or a local PR).
 fn send_message_for(
-    threads: &OpenThreads,
+    app: &mut App,
+    threads: &Rc<OpenThreads>,
     body: &str,
     thread: Option<&str>,
-    command: Option<&str>,
 ) -> Res<()> {
-    send_message_with_label(threads, body, thread, command, None)
+    send_message_with_label(app, threads, body, thread, None)
 }
 
 fn send_message_with_label(
-    threads: &OpenThreads,
+    app: &mut App,
+    threads: &Rc<OpenThreads>,
     body: &str,
     thread: Option<&str>,
-    command: Option<&str>,
     label: Option<&str>,
 ) -> Res<()> {
-    let res = if let Some(ws) = threads.backend.as_workspace() {
-        ws.send_message_with_label(body, thread, command, label)
+    let command = app.state.config.general.send_message_command.clone();
+    let started = if let Some(ws) = threads.backend.as_workspace() {
+        ws.start_message_commands_with_label(body, thread, command.as_deref(), label)?
     } else if let (Some(local), Some(version)) = (
         threads.backend.as_local(),
         threads.pr().and_then(|p| p.version.get()),
     ) {
-        local.send_message_with_label(body, thread, &version, command, label)
+        local.start_message_commands_with_label(
+            body,
+            thread,
+            &version,
+            command.as_deref(),
+            label,
+        )?
     } else {
         return Err(Error::LocalPr(
             "Couldn't send: this view doesn't support messaging an agent".to_owned(),
         ));
     };
-    res?;
     if let Ok(working) = threads.backend.working() {
         *threads.working.borrow_mut() = working;
     }
+    let running: Vec<RunningMessage> = started
+        .into_iter()
+        .map(|s| RunningMessage {
+            threads: Rc::clone(threads),
+            message_id: s.message_id,
+            thread_id: s.thread_id,
+            agent: s.agent,
+            spawned: s.spawned,
+            saw_output: false,
+            replied: false,
+        })
+        .collect();
+    app.start_running_messages(running)?;
     Ok(())
 }
 
@@ -1441,13 +1669,7 @@ pub(crate) fn send_named_prompt(app: &mut App, term: &mut Term, name: &str) -> R
     else {
         return Ok(());
     };
-    send_message_with_label(
-        &threads,
-        &body,
-        thread.as_deref(),
-        app.state.config.general.send_message_command.as_deref(),
-        Some(name),
-    )?;
+    send_message_with_label(app, &threads, &body, thread.as_deref(), Some(name))?;
     app.screen_mut().redecorate();
     app.display_info("Message sent");
     Ok(())
@@ -1742,12 +1964,7 @@ impl OpTrait for MessageAgent {
                 Err(Error::PromptAborted) => return Ok(()),
                 Err(e) => return Err(e),
             };
-            send_message_for(
-                &threads,
-                &body,
-                thread.as_deref(),
-                app.state.config.general.send_message_command.as_deref(),
-            )?;
+            send_message_for(app, &threads, &body, thread.as_deref())?;
             app.screen_mut().redecorate();
             app.display_info(sent_confirmation(&body));
             Ok(())
@@ -1760,6 +1977,47 @@ impl OpTrait for MessageAgent {
 
     fn display(&self, _state: &State) -> String {
         "Send message to agent (@name)".into()
+    }
+}
+
+/// Cancel a running `send-message-command` for the thread under the cursor (or the current view).
+pub(crate) struct CancelAgent;
+impl OpTrait for CancelAgent {
+    fn get_action(&self, target: &ItemData) -> Option<Action> {
+        let thread = comment_of(target).map(|(thread_id, _)| thread_id);
+        Some(Rc::new(move |app, _term| {
+            let current_threads = app.screen().threads.clone();
+            let target_running = if let Some(tid) = thread.as_deref() {
+                app.state
+                    .running_messages
+                    .iter()
+                    .rev()
+                    .find(|r| r.thread_id.as_deref() == Some(tid))
+            } else {
+                None
+            }
+            .or_else(|| {
+                current_threads.as_ref().and_then(|ct| {
+                    app.state
+                        .running_messages
+                        .iter()
+                        .rev()
+                        .find(|r| Rc::ptr_eq(&r.threads, ct))
+                })
+            });
+            if let Some(running) = target_running {
+                running.spawned.cancel();
+            }
+            Ok(())
+        }))
+    }
+
+    fn is_target_op(&self) -> bool {
+        true
+    }
+
+    fn display(&self, _state: &State) -> String {
+        "Cancel running agent".into()
     }
 }
 
@@ -2476,12 +2734,7 @@ fn post_comment(app: &mut App, term: &mut Term, and_message: bool) -> Res<()> {
                     .join(" ");
                 format!("{prefix} Please respond to this thread")
             };
-            send_message_for(
-                &pr,
-                &msg_body,
-                thread_id.as_deref(),
-                app.state.config.general.send_message_command.as_deref(),
-            )?;
+            send_message_for(app, &pr, &msg_body, thread_id.as_deref())?;
             app.screen_mut().redecorate();
             app.display_info(format!("{message}; message sent"));
             return Ok(());

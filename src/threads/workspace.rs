@@ -6,10 +6,10 @@ use super::{
     Comment, CommitResolutionCache, Side, Subject, Thread, ThreadsBackend, Working,
     store::{
         ADDED_LOCAL, Anchor, CommitAnchor, HAS_REPLIES, ImportPayload, Lock, MarkdownThread,
-        SendMessageContext, StoredComment, StoredMessage, StoredThread, VERSION, build_anchor,
-        locate, merge_imported, message_matches_listener, message_recipients, new_id,
+        SendMessageContext, StartedMessage, StoredComment, StoredMessage, StoredThread, VERSION,
+        build_anchor, locate, merge_imported, message_matches_listener, message_recipients, new_id,
         prepare_import, quote_from_lines, read_json, replace_unfinished,
-        run_send_message_command_in, threads_markdown, undeliver_messages, working_messages,
+        spawn_send_message_command_in, threads_markdown, undeliver_messages, working_messages,
         write_json_locked,
     },
 };
@@ -661,13 +661,14 @@ impl WorkspaceThreads {
     }
 
     /// Send `body` to an agent about `thread` (or the whole workspace), tagged with `label`.
-    pub fn send_message_with_label(
+    /// When `command` is `Some`, spawns it asynchronously and returns the running handles.
+    pub(crate) fn start_message_commands_with_label(
         &self,
         body: &str,
         thread: Option<&str>,
         command: Option<&str>,
         label: Option<&str>,
-    ) -> Res<()> {
+    ) -> Res<Vec<StartedMessage>> {
         let commit = match thread {
             Some(tid) => {
                 let file = self.read_file()?;
@@ -695,6 +696,7 @@ impl WorkspaceThreads {
         let target = self.target_flag();
         let now = chrono::Local::now().fixed_offset();
         let mut to_store = Vec::new();
+        let mut started = Vec::new();
         for to in message_recipients(body)? {
             let id = new_id();
             let delivered_at = match command {
@@ -713,12 +715,18 @@ impl WorkspaceThreads {
                         thread,
                         target: &target,
                     };
-                    run_send_message_command_in(
+                    let spawned = spawn_send_message_command_in(
                         &self.root,
                         &ctx,
                         command,
                         &self.message_markdown(&message)?,
                     )?;
+                    started.push(StartedMessage {
+                        message_id: id.clone(),
+                        thread_id: thread.map(str::to_owned),
+                        agent: to.clone(),
+                        spawned,
+                    });
                     Some(now)
                 }
                 None => None,
@@ -739,7 +747,102 @@ impl WorkspaceThreads {
         }
         self.update_file(|file| {
             file.messages.extend(to_store);
+        })?;
+        Ok(started)
+    }
+
+    /// Record an in-band agent progress comment on `thread_id` (or message progress if `None`).
+    pub(crate) fn record_agent_progress(
+        &self,
+        thread_id: Option<&str>,
+        body: &str,
+        agent: &str,
+    ) -> Res<()> {
+        let Some(tid) = thread_id else {
+            return self.update_file(|file| {
+                super::store::set_pr_progress(&mut file.messages, "agent", body, Some(agent));
+            });
+        };
+        let mut comment = self.new_comment(body, true);
+        comment.agent = Some(agent.to_owned());
+        self.update_file(|file| {
+            if let Some(thread) = file.threads.iter_mut().find(|t| t.id == tid) {
+                replace_unfinished(thread, comment);
+            }
         })
+    }
+
+    /// Record an in-band agent reply on `thread_id` and mark `message_id` done.
+    pub(crate) fn record_agent_reply(
+        &self,
+        thread_id: &str,
+        body: &str,
+        agent: &str,
+        message_id: &str,
+    ) -> Res<()> {
+        let mut comment = self.new_comment(body, false);
+        comment.agent = Some(agent.to_owned());
+        let now = chrono::Local::now().fixed_offset();
+        self.update_file(|file| {
+            if let Some(thread) = file.threads.iter_mut().find(|t| t.id == thread_id) {
+                replace_unfinished(thread, comment);
+            }
+            if let Some(m) = file.messages.iter_mut().find(|m| m.id == message_id) {
+                m.done_at = Some(now);
+            }
+        })
+    }
+
+    /// Mark `message_id` done, optionally removing any unfinished progress comment on `thread_id`.
+    pub(crate) fn finish_message(
+        &self,
+        message_id: &str,
+        thread_id: Option<&str>,
+        remove_unfinished: bool,
+    ) -> Res<()> {
+        let now = chrono::Local::now().fixed_offset();
+        self.update_file(|file| {
+            if let Some(m) = file.messages.iter_mut().find(|m| m.id == message_id) {
+                m.done_at = Some(now);
+            }
+            if remove_unfinished
+                && let Some(tid) = thread_id
+                && let Some(thread) = file.threads.iter_mut().find(|t| t.id == tid)
+            {
+                thread.comments.retain(|c| !c.unfinished);
+            }
+        })
+    }
+
+    /// Remove `message_id` from the store (used when `send-message-command` fails before producing
+    /// any output).
+    pub(crate) fn discard_message(&self, message_id: &str) -> Res<()> {
+        self.update_file(|file| {
+            file.messages.retain(|m| m.id != message_id);
+        })
+    }
+
+    /// Synchronous test helper that starts `send-message-command` and waits for it to finish.
+    #[cfg(test)]
+    pub fn send_message_with_label(
+        &self,
+        body: &str,
+        thread: Option<&str>,
+        command: Option<&str>,
+        label: Option<&str>,
+    ) -> Res<()> {
+        use super::store::{MessageStreamEvent, send_message_command_error};
+        let started = self.start_message_commands_with_label(body, thread, command, label)?;
+        for s in started {
+            for ev in s.spawned.events {
+                if let MessageStreamEvent::Exited { status, stderr, .. } = ev
+                    && !status.success()
+                {
+                    return Err(send_message_command_error(status, &stderr));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Take undelivered messages matching `agent`, marking them delivered, and mark earlier

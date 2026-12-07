@@ -125,6 +125,7 @@ pub(crate) enum Op {
     CommentNewline,
     CommentSubmitAndMessage,
     MessageAgent,
+    CancelAgent,
     OpenFile,
     RebaseAbort,
     RebaseContinue,
@@ -281,6 +282,7 @@ impl Op {
             Op::CommentSubmitAndMessage => "Saving comment and messaging agent",
             Op::OpenFile => "Opening the file",
             Op::MessageAgent => "Sending an agent a message",
+            Op::CancelAgent => "Cancelling the agent",
             Op::RebaseAbort => "Aborting the rebase",
             Op::RebaseContinue => "Continuing the rebase",
             Op::RebaseElsewhere => "Rebasing",
@@ -420,6 +422,9 @@ impl Op {
             }
             Op::MessageAgent => {
                 "Send an agent a message about the thread or the review"
+            }
+            Op::CancelAgent => {
+                "Cancel a running send-message-command for the thread or review"
             }
             Op::RebaseAbort => "Abort the rebase",
             Op::RebaseContinue => "Continue the rebase",
@@ -661,6 +666,7 @@ impl Op {
             Op::CommentNewline => Box::new(pr::CommentNewline),
             Op::CommentSubmitAndMessage => Box::new(pr::CommentSubmitAndMessage),
             Op::MessageAgent => Box::new(pr::MessageAgent),
+            Op::CancelAgent => Box::new(pr::CancelAgent),
             Op::OpenFile => Box::new(pr::OpenFile),
             Op::RebaseAbort => Box::new(rebase::RebaseAbort),
             Op::RebaseContinue => Box::new(rebase::RebaseContinue),

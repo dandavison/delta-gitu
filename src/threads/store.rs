@@ -802,24 +802,102 @@ pub(crate) struct SendMessageContext<'a> {
     pub target: &'a str,
 }
 
-/// Run `command`, `send-message-command`, in `dir`, with `DELTA_BRANCH`, `DELTA_AGENT`,
-/// `DELTA_COMMIT`, `DELTA_THREAD`, and `DELTA_TARGET` set in the environment and `message` on
-/// stdin.
-pub(crate) fn run_send_message_command_in(
+/// An event streamed from a running `send-message-command`.
+pub(crate) enum MessageStreamEvent {
+    Progress {
+        body: String,
+        agent: Option<String>,
+    },
+    Reply {
+        body: String,
+        agent: Option<String>,
+    },
+    Exited {
+        status: std::process::ExitStatus,
+        stderr: String,
+        plain_stdout: String,
+    },
+}
+
+/// A running `send-message-command` subprocess.
+pub(crate) struct SpawnedMessageCommand {
+    pub pid: u32,
+    pub cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub events: std::sync::mpsc::Receiver<MessageStreamEvent>,
+}
+
+impl SpawnedMessageCommand {
+    /// Ask the running command to stop by sending `SIGTERM` to its process group.
+    pub(crate) fn cancel(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(unix)]
+        unsafe {
+            // Send SIGTERM to the command's process group so both `sh` and any child receive it.
+            libc::kill(-(self.pid as libc::pid_t), libc::SIGTERM);
+        }
+    }
+}
+
+/// A message whose `send-message-command` has been spawned and is running asynchronously.
+pub(crate) struct StartedMessage {
+    pub message_id: String,
+    pub thread_id: Option<String>,
+    pub agent: Option<String>,
+    pub spawned: SpawnedMessageCommand,
+}
+
+/// Parse one stdout line from `send-message-command` as a JSONL progress/reply event, if it is one.
+fn parse_stream_line(line: &str) -> Option<MessageStreamEvent> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    let obj = val.as_object()?;
+    let kind = obj.get("type")?.as_str()?;
+    let body = obj.get("body")?.as_str()?.to_owned();
+    let agent = obj
+        .get("agent")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    match kind {
+        "progress" => Some(MessageStreamEvent::Progress { body, agent }),
+        "reply" => Some(MessageStreamEvent::Reply { body, agent }),
+        _ => None,
+    }
+}
+
+/// Format an error from a failed `send-message-command`.
+pub(crate) fn send_message_command_error(status: std::process::ExitStatus, stderr: &str) -> Error {
+    let why = match stderr.trim() {
+        "" => format!("failed ({status})"),
+        stderr => format!("failed: {stderr}"),
+    };
+    Error::Threads(format!(
+        "Couldn't send the message: send-message-command {why}"
+    ))
+}
+
+/// Spawn `command`, `send-message-command`, in `dir`, with `DELTA_BRANCH`, `DELTA_AGENT`,
+/// `DELTA_COMMIT`, `DELTA_THREAD`, and `DELTA_TARGET` set in the environment and `message` written
+/// to stdin. Returns a handle streaming stdout events and completion on a background thread.
+pub(crate) fn spawn_send_message_command_in(
     dir: &Path,
     ctx: &SendMessageContext<'_>,
     command: &str,
     message: &str,
-) -> Res<()> {
-    use std::io::Write;
+) -> Res<SpawnedMessageCommand> {
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::process::{Command, Stdio};
     let failed = |why: String| {
         Error::Threads(format!(
             "Couldn't send the message: send-message-command {why}"
         ))
     };
-    let mut child = Command::new("sh")
-        .arg("-c")
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c")
         .arg(command)
         .current_dir(dir)
         .env("DELTA_BRANCH", ctx.branch.unwrap_or(""))
@@ -828,29 +906,62 @@ pub(crate) fn run_send_message_command_in(
         .env("DELTA_THREAD", ctx.thread.unwrap_or(""))
         .env("DELTA_TARGET", ctx.target)
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| failed(format!("couldn't be run: {e}")))?;
+    let pid = child.id();
     let mut stdin = child.stdin.take().expect("stdin is piped");
     // A command that doesn't read its stdin closes it.
     match stdin.write_all(message.as_bytes()) {
         Err(e) if e.kind() != io::ErrorKind::BrokenPipe => {
+            let _ = child.kill();
+            let _ = child.wait();
             return Err(failed(format!("couldn't be given the message: {e}")));
         }
         _ => drop(stdin),
     }
-    let output = child
-        .wait_with_output()
-        .map_err(|e| failed(format!("couldn't be run: {e}")))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    Err(failed(match stderr.trim() {
-        "" => format!("failed ({})", output.status),
-        stderr => format!("failed: {stderr}"),
-    }))
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    std::thread::spawn(move || {
+        let stderr_thread = std::thread::spawn(move || {
+            let mut buf = String::new();
+            let _ = stderr.read_to_string(&mut buf);
+            buf
+        });
+        let mut plain_stdout = String::new();
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Some(event) = parse_stream_line(&line) {
+                let _ = tx.send(event);
+            } else {
+                if !plain_stdout.is_empty() {
+                    plain_stdout.push('\n');
+                }
+                plain_stdout.push_str(&line);
+            }
+        }
+        let stderr_text = stderr_thread.join().unwrap_or_default();
+        if let Ok(status) = child.wait() {
+            let _ = tx.send(MessageStreamEvent::Exited {
+                status,
+                stderr: stderr_text,
+                plain_stdout,
+            });
+        }
+    });
+    Ok(SpawnedMessageCommand {
+        pid,
+        cancelled,
+        events: rx,
+    })
 }
 
 /// Read JSON from `path`, returning `default()` when `path` does not exist.
