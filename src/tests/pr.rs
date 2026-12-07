@@ -2688,12 +2688,7 @@ fn the_help_lists_no_pr_keys_outside_a_pr() {
     ctx.update(&mut app, keys(HELP));
 
     let screen = ctx.redact_buffer();
-    for key in [
-        "Toggle viewed",
-        "Open in GitHub",
-        "Edit comment",
-        "Reply",
-    ] {
+    for key in ["Toggle viewed", "Open in GitHub", "Edit comment", "Reply"] {
         assert!(!screen.contains(key), "{key}:\n{screen}");
     }
     assert!(help_section(&ctx, "Review").is_empty(), "{screen}");

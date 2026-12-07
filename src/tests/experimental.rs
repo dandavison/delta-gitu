@@ -1,5 +1,6 @@
-//! With `experimental` off, as by default, code review and messages to agents are not there: no
-//! keys, commands or settings for them. `.` opens a file whole, but its lines take no comments.
+//! With `experimental` off, as by default, code review and messages to agents are there: their
+//! keys, commands and settings. `experimental` turns on no feature now; it is kept for features
+//! still being built.
 
 use super::local_pr::{review_cli_with_input, setup};
 use super::*;
@@ -11,29 +12,27 @@ fn init_app_off(ctx: &mut TestContext) -> crate::app::App {
     ctx.init_app()
 }
 
-/// The help lists no PR menu, and `O` opens none.
+/// The help lists the review menu, and `R R` opens the branch's review.
 #[test]
-fn there_are_no_pr_keys() {
-    let mut ctx = setup_clone!();
+fn there_are_review_keys() {
+    let mut ctx = setup_clone_wide!();
     setup(&mut ctx);
     let mut app = init_app_off(&mut ctx);
 
     ctx.update(&mut app, keys("h"));
     let help = ctx.redact_buffer();
-    assert!(!help.contains("PR"), "{help}");
-    assert!(!help.contains("Message the agent"), "{help}");
-    assert!(help.contains("Open a file"), "{help}");
+    assert!(help.contains("R Review"), "{help}");
 
     drop(app);
     let mut app = init_app_off(&mut ctx);
     ctx.update(&mut app, keys("RR"));
     let screen = ctx.redact_buffer();
-    assert!(!screen.contains("added: added.txt"), "{screen}");
+    assert!(screen.contains("added: added.txt"), "{screen}");
 }
 
-/// `.` opens a file whole, but `i` writes no comment on it, and nothing is recorded.
+/// `.` opens a file whole, and `i` writes a comment on it.
 #[test]
-fn dot_opens_a_file_whole_that_takes_no_comments() {
+fn dot_opens_a_file_whole_that_takes_comments() {
     let mut ctx = setup_clone!();
     setup(&mut ctx);
     let mut app = init_app_off(&mut ctx);
@@ -47,13 +46,12 @@ fn dot_opens_a_file_whole_that_takes_no_comments() {
     ctx.update(&mut app, keys("ihello"));
 
     let screen = ctx.redact_buffer();
-    assert!(!screen.contains("New comment"), "{screen}");
-    assert!(!ctx.dir.join(".git/delta/review").exists(), "{screen}");
+    assert!(screen.contains("New comment"), "{screen}");
 }
 
-/// The status view shows no PR, though the branch has a local PR.
+/// The status view shows the branch's review.
 #[test]
-fn the_status_view_shows_no_pr() {
+fn the_status_view_shows_the_review() {
     let mut ctx = setup_clone!();
     setup(&mut ctx);
     review_cli_with_input(
@@ -67,39 +65,14 @@ fn the_status_view_shows_no_pr() {
     ctx.update(&mut app, keys(""));
 
     let screen = ctx.redact_buffer();
-    assert!(!screen.contains("Review into main"), "{screen}");
+    assert!(screen.contains("Review into main"), "{screen}");
 }
 
-/// `review` and the agents' flags are refused, saying how to turn experimental features on.
+/// The agents' flags run.
 #[test]
-fn review_commands_are_refused() {
+fn review_flags_run() {
     let mut ctx = setup_clone!();
     let config = std::sync::Arc::new(crate::config::init_test_config_with(false).unwrap());
-    for args in [
-        &["gitu", "threads", "show"][..],
-        &["gitu", "review", "sync"][..],
-        &["gitu", "--agent-instructions"],
-        &["gitu", "--pr-state-machine-diagram=d2"],
-    ] {
-        let args = crate::cli::Args::parse_from(args);
-        let error = crate::run(std::sync::Arc::clone(&config), &args, &mut ctx.term)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("experimental = true"), "{args:?}: {error}");
-    }
-}
-
-/// With `experimental = true` in git config, as delta passes the config before reading git
-/// config, `review` and the agents' flags run.
-#[test]
-fn review_commands_run_with_experimental_in_git_config() {
-    let mut ctx = setup_clone!();
-    let dir = temp_dir::TempDir::new().unwrap();
-    let git_path = dir.path().join("gitconfig");
-    std::fs::write(&git_path, "[delta]\n\texperimental = true\n").unwrap();
-    let mut config = crate::config::init_config_from(dir.path().join("config.toml")).unwrap();
-    crate::config::told_about(&mut config, git_path);
-    let config = std::sync::Arc::new(config);
     for args in [
         &["gitu", "--agent-instructions"][..],
         &["gitu", "--pr-state-machine-diagram=d2"],
@@ -110,15 +83,17 @@ fn review_commands_run_with_experimental_in_git_config() {
     }
 }
 
-/// `-h` and `--help` don't mention them, nor their settings.
+/// `--help` lists the review commands and the agents' flags, and `-h` and `--help` list their
+/// settings.
 #[test]
-fn help_does_not_mention_review() {
+fn help_mentions_review() {
     let help = crate::cli::Args::try_parse_from(["gitu", "--help"])
         .unwrap_err()
         .to_string();
-    assert!(!help.contains("review"), "{help}");
-    assert!(!help.contains("agent-instructions"), "{help}");
-    assert!(!help.contains("pr-state-machine-diagram"), "{help}");
+    assert!(help.contains("review"), "{help}");
+    assert!(help.contains("threads"), "{help}");
+    assert!(help.contains("agent-instructions"), "{help}");
+    assert!(help.contains("pr-state-machine-diagram"), "{help}");
     for flag in ["-h", "--help"] {
         let help = crate::cli::try_parse_with(
             <crate::cli::Args as clap::CommandFactory>::command(),
@@ -126,18 +101,15 @@ fn help_does_not_mention_review() {
         )
         .unwrap_err()
         .to_string();
-        for name in crate::config::EXPERIMENTAL_SETTINGS
-            .into_iter()
-            .chain(crate::screen::threads::OPTION_NAMES)
-        {
-            assert!(!help.contains(name), "{flag}: {name}: {help}");
+        for name in ["send-message-command", "pr-summary-style", "agent-prompt"] {
+            assert!(help.contains(name), "{flag}: {name}: {help}");
         }
     }
 }
 
-/// `--show-config` lists no setting, style or key of theirs.
+/// `--show-config` lists their settings, styles and keys.
 #[test]
-fn show_config_lists_nothing_of_theirs() {
+fn show_config_lists_theirs() {
     let mut ctx = setup_clone!();
     *ctx.config() = crate::config::init_test_config_with(false).unwrap();
     let dir = ctx.dir.clone();
@@ -147,13 +119,11 @@ fn show_config_lists_nothing_of_theirs() {
 
     for name in [
         "comment-style",
-        "experimental",
         "send-message-command",
         "toggle-viewed",
         "pr-menu",
         "message-agent",
     ] {
-        assert!(!text.contains(name), "{name}:\n{text}");
+        assert!(text.contains(name), "{name}:\n{text}");
     }
-    assert!(text.contains("open-file"), "{text}");
 }
