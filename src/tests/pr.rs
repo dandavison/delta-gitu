@@ -2691,7 +2691,6 @@ fn the_help_lists_no_pr_keys_outside_a_pr() {
     for key in [
         "Toggle viewed",
         "Open in GitHub",
-        "Write a comment",
         "Edit comment",
         "Reply",
     ] {

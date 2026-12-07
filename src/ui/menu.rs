@@ -105,6 +105,7 @@ pub(crate) fn layout_menu<'a>(layout: &mut UiTree<'a>, state: &'a State, size: (
         })
         .filter(|keybind| !is_pr_only_op(&keybind.op) || is_pr)
         .filter(|keybind| !is_comment_op(&keybind.op, &item.data) || has_review)
+        .filter(|keybind| keybind.op != Op::CancelAgent || !state.running_messages.is_empty())
         .filter(|keybind| keybind.op != Op::EditComment || my_comment(state, &item.data))
         .filter(|keybind| {
             if keybind.op == Op::Apply

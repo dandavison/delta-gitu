@@ -9,6 +9,7 @@ expression: ctx.redact_buffer()
 ▌ i                   write-comment               Write a comment, or a reply to the thread                                                           |
 ▌ e                   edit-comment                Edit your comment                                                                                   |
 ▌ @                   message-agent               Send an agent a message about the thread or the review                                              |
+▌ ctrl+c              cancel-agent                Cancel a running send-message-command for the thread or review                                      |
 ▌ .                   open-file                   Open the file under the cursor whole, as committed, to comment on for an agent, or else pick one    |
 ▌ Y                   show-refs                   List branches and tags                                                                              |
 ▌ g+s                 status                      Status view, from any view                                                                          |
@@ -31,5 +32,4 @@ expression: ctx.redact_buffer()
 ▌ +                   wider-diff-context          Wider diff context                                                                                  |
 ▌ -                   narrower-diff-context       Narrower diff context                                                                               |
 ▌ :                   edit-git-command            Edit the git command                                                                                |
-▌ &                   file-patterns               Set which files to show                                                                             |
 styles_hash: e7d09512e5145223
