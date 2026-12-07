@@ -238,8 +238,10 @@ pub(crate) fn layout_menu<'a>(layout: &mut UiTree<'a>, state: &'a State, size: (
         for bind in review_binds {
             let display = match bind.op {
                 Op::Discard => {
-                    if let Some((thread_id, _)) = crate::ops::pr::comment_of(&item.data)
-                        && open_threads.is_some_and(|t| t.is_unattached_commit(&thread_id))
+                    if let Some((thread_id, comment_id)) = crate::ops::pr::comment_of(&item.data)
+                        && open_threads.is_some_and(|t| {
+                            t.is_commit_thread_first_comment(&thread_id, &comment_id)
+                        })
                     {
                         "Dismiss thread".to_owned()
                     } else {

@@ -2359,8 +2359,7 @@ const PUBLIC_EDIT: &str = "This comment is public on GitHub: change it there? [y
 const PUBLIC_DELETE: &str = "This comment is public on GitHub: delete it there? [y/n]";
 
 /// Delete a comment, once the user confirms: one in a submitted review, which others can see, as
-/// such. On an unattached commit thread's first comment, dismisses the entire thread (including
-/// replies).
+/// such. On any commit thread's first comment, dismisses the entire thread (including replies).
 pub(crate) fn delete_comment(thread_id: String, comment_id: String) -> Action {
     Rc::new(move |app, term| {
         app.take_github_answer(true)?;
@@ -2368,7 +2367,7 @@ pub(crate) fn delete_comment(thread_id: String, comment_id: String) -> Action {
             app.display_error(NO_REVIEW);
             return Ok(());
         };
-        if pr.is_unattached_commit(&thread_id)
+        if pr.is_commit_thread(&thread_id)
             && let Some(ws) = pr.backend.as_workspace()
         {
             let thread_len = pr
@@ -2379,16 +2378,26 @@ pub(crate) fn delete_comment(thread_id: String, comment_id: String) -> Action {
                 .filter(|t| t.comments.first().is_some_and(|c| c.id == comment_id))
                 .map(|t| t.comments.len());
             if let Some(n) = thread_len {
-                let prompt = if n > 1 {
-                    format!("Dismiss unattached thread ({n} comments)? [y/n]")
+                let unattached = pr.is_unattached_commit(&thread_id);
+                let kind = if unattached {
+                    "unattached thread"
                 } else {
-                    "Dismiss unattached thread? [y/n]".to_owned()
+                    "thread"
+                };
+                let prompt = if n > 1 {
+                    format!("Dismiss {kind} ({n} comments)? [y/n]")
+                } else {
+                    format!("Dismiss {kind}? [y/n]")
                 };
                 app.confirm(term, prompt)?;
                 ws.delete_thread(&thread_id)?;
                 pr.reread_threads()?;
                 app.screen_mut().redecorate();
-                app.display_info("Unattached thread dismissed");
+                app.display_info(if unattached {
+                    "Unattached thread dismissed"
+                } else {
+                    "Thread dismissed"
+                });
                 return Ok(());
             }
         }

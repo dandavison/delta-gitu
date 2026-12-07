@@ -528,3 +528,50 @@ fn workspace_threads_write_sets_thread_updates_not_repo_updates() {
         "workspace threads write should trigger pending_thread_updates"
     );
 }
+
+/// Pressing `K` on an attached commit thread's first comment dismisses the whole thread (including
+/// replies) after confirmation, while pressing `K` on a reply deletes only that reply.
+#[test]
+fn k_on_attached_commit_thread_dismisses_whole_thread_and_k_on_reply_deletes_only_reply() {
+    let mut ctx = setup_clone!();
+    commit_file(&ctx.dir, "alpha.txt", "one\n", "add alpha");
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(&mut app, keys("ll/add alpha<enter>ifirst comment<ctrl+s>"));
+    let store = workspace_store(&ctx);
+    let thread_id = store["threads"][0]["id"].as_str().unwrap().to_owned();
+    review_cli_with_input(
+        &ctx.dir,
+        &["reply", &thread_id, "--workspace", "--agent", "bot"],
+        "first reply\n",
+    )
+    .unwrap();
+    review_cli_with_input(
+        &ctx.dir,
+        &["reply", &thread_id, "--workspace", "--agent", "bot"],
+        "second reply\n",
+    )
+    .unwrap();
+    ctx.update(&mut app, keys("gr"));
+
+    // `K` on a reply deletes only that reply.
+    ctx.update(&mut app, keys("/second reply<enter>Ky"));
+    let screen = super::pr::screen_text(&ctx);
+    assert!(!screen.contains("second reply"), "{screen}");
+    assert!(screen.contains("first comment"), "{screen}");
+    assert!(screen.contains("first reply"), "{screen}");
+
+    // `K` on the thread's first comment asks to dismiss the whole thread (2 comments) and removes it.
+    ctx.update(&mut app, keys("/first comment<enter>K"));
+    let prompt_screen = super::pr::screen_text(&ctx);
+    assert!(
+        prompt_screen.contains("Dismiss thread (2 comments)?"),
+        "{prompt_screen}"
+    );
+    ctx.update(&mut app, keys("Ky"));
+    let screen = super::pr::screen_text(&ctx);
+    assert!(!screen.contains("first comment"), "{screen}");
+    assert!(!screen.contains("first reply"), "{screen}");
+    let store = workspace_store(&ctx);
+    assert!(store["threads"].as_array().unwrap().is_empty(), "{store}");
+}

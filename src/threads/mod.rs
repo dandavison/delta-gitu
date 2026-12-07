@@ -403,6 +403,15 @@ impl OpenThreads {
             .any(|t| t.id == thread_id && t.subject == Subject::Commit)
     }
 
+    /// Whether `(thread_id, comment_id)` is the first comment of a `Subject::Commit` thread.
+    pub(crate) fn is_commit_thread_first_comment(&self, thread_id: &str, comment_id: &str) -> bool {
+        self.threads.borrow().iter().any(|t| {
+            t.id == thread_id
+                && t.subject == Subject::Commit
+                && t.comments.first().is_some_and(|c| c.id == comment_id)
+        })
+    }
+
     /// The PR state, if this screen is a PR (none for workspace files).
     pub(crate) fn pr(&self) -> Option<&PrState> {
         self.pr.as_ref()
