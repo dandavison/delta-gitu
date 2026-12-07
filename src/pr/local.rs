@@ -2041,6 +2041,10 @@ impl LocalBackend {
     /// thread for a message about the whole PR, as in the commit it was sent at, then the command
     /// that answers it.
     pub fn message_markdown(&self, message: &Message) -> Res<String> {
+        self.format_message_markdown(message, false)
+    }
+
+    fn format_message_markdown(&self, message: &Message, in_band: bool) -> Res<String> {
         let about = match &message.thread {
             Some(thread) => format!(", about thread {thread}"),
             None => String::new(),
@@ -2059,12 +2063,18 @@ impl LocalBackend {
         }
         out += &threads;
         if !deleted {
-            out += &answer_markdown(
-                &message.head,
-                &message.base,
-                message.thread.as_deref(),
-                message.to.as_deref(),
-            );
+            if in_band && message.thread.is_some() {
+                out += "\nAnswer directly in your response; your answer will be posted as a reply \
+                        in this thread. Do not run `delta tui threads reply` or `delta tui threads \
+                        progress`.\n";
+            } else {
+                out += &answer_markdown(
+                    &message.head,
+                    &message.base,
+                    message.thread.as_deref(),
+                    message.to.as_deref(),
+                );
+            }
         }
         Ok(out)
     }
@@ -2128,7 +2138,7 @@ impl LocalBackend {
                         dir,
                         &ctx,
                         command,
-                        &self.message_markdown(&message)?,
+                        &self.format_message_markdown(&message, true)?,
                     )?;
                     started.push(StartedMessage {
                         message_id: id.clone(),

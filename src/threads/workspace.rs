@@ -719,7 +719,7 @@ impl WorkspaceThreads {
                         &self.root,
                         &ctx,
                         command,
-                        &self.message_markdown(&message)?,
+                        &self.format_message_markdown(&message, true)?,
                     )?;
                     started.push(StartedMessage {
                         message_id: id.clone(),
@@ -949,6 +949,10 @@ impl WorkspaceThreads {
 
     /// Format `message` as `delta tui threads listen` prints it.
     pub fn message_markdown(&self, message: &WorkspaceMessage) -> Res<String> {
+        self.format_message_markdown(message, false)
+    }
+
+    fn format_message_markdown(&self, message: &WorkspaceMessage, in_band: bool) -> Res<String> {
         let about = match &message.thread {
             Some(thread) => format!(", about thread {thread}"),
             None => String::new(),
@@ -970,30 +974,36 @@ impl WorkspaceThreads {
         }
         out += &threads;
         if !deleted {
-            let (what, thread) = match message.thread.as_deref() {
-                Some(thread) => ("reply in the thread", thread),
-                None => (
-                    "reply in the thread of each comment you answer",
-                    "<thread-id>",
-                ),
-            };
-            let agent_name = message.to.as_deref().unwrap_or("<your-name>");
-            out += &format!(
-                "\nWhile you work, show your progress in the thread at each step, not only at the start, \
-                 with what you have done so far, and what you are doing now, on stdin. Each progress \
-                 replaces the last, and your reply replaces it:\n\n\
-                 ```sh\n\
-                 delta tui threads progress {thread} {target} --agent {agent_name} <<'EOF'\n\
-                 <your progress>\n\
-                 EOF\n\
-                 ```\n\
-                 \nTo answer, {what}, with the reply on stdin:\n\n\
-                 ```sh\n\
-                 delta tui threads reply {thread} {target} --agent {agent_name} <<'EOF'\n\
-                 <your reply>\n\
-                 EOF\n\
-                 ```\n"
-            );
+            if in_band && message.thread.is_some() {
+                out += "\nAnswer directly in your response; your answer will be posted as a reply \
+                        in this thread. Do not run `delta tui threads reply` or `delta tui threads \
+                        progress`.\n";
+            } else {
+                let (what, thread) = match message.thread.as_deref() {
+                    Some(thread) => ("reply in the thread", thread),
+                    None => (
+                        "reply in the thread of each comment you answer",
+                        "<thread-id>",
+                    ),
+                };
+                let agent_name = message.to.as_deref().unwrap_or("<your-name>");
+                out += &format!(
+                    "\nWhile you work, show your progress in the thread at each step, not only at the start, \
+                     with what you have done so far, and what you are doing now, on stdin. Each progress \
+                     replaces the last, and your reply replaces it:\n\n\
+                     ```sh\n\
+                     delta tui threads progress {thread} {target} --agent {agent_name} <<'EOF'\n\
+                     <your progress>\n\
+                     EOF\n\
+                     ```\n\
+                     \nTo answer, {what}, with the reply on stdin:\n\n\
+                     ```sh\n\
+                     delta tui threads reply {thread} {target} --agent {agent_name} <<'EOF'\n\
+                     <your reply>\n\
+                     EOF\n\
+                     ```\n"
+                );
+            }
         }
         Ok(out)
     }
