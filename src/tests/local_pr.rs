@@ -4923,7 +4923,7 @@ fn cancel_agent_sends_sigterm_and_clears_progress() {
         &mut ctx,
         concat!(
             "cat > /dev/null; ",
-            "trap 'echo got-term > .got-term; exit 143' TERM; ",
+            "trap 'echo got-term > .got-term; sleep 0.1; exit 143' TERM; ",
             "printf '%s\\n' '{\"type\":\"progress\",\"body\":\"Still working...\",\"agent\":\"bot\"}'; ",
             "while true; do sleep 0.05; done"
         ),
@@ -4961,11 +4961,17 @@ fn cancel_agent_sends_sigterm_and_clears_progress() {
     assert!(saw_progress, "{}", super::pr::screen_text(&ctx));
 
     ctx.update(&mut app, keys("<ctrl+c>"));
+    assert!(
+        super::pr::screen_text(&ctx).contains("Cancelling agent..."),
+        "ctrl+c should immediately confirm cancellation was sent: {}",
+        super::pr::screen_text(&ctx)
+    );
     let mut got_term = false;
     for _ in 0..100 {
         ctx.update(&mut app, vec![crossterm::event::Event::FocusGained]);
         if ctx.dir.join(".got-term").exists()
             && !super::pr::screen_text(&ctx).contains("Still working...")
+            && super::pr::screen_text(&ctx).contains("Agent cancelled")
         {
             got_term = true;
             break;
