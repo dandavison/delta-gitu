@@ -575,3 +575,113 @@ fn k_on_attached_commit_thread_dismisses_whole_thread_and_k_on_reply_deletes_onl
     let store = workspace_store(&ctx);
     assert!(store["threads"].as_array().unwrap().is_empty(), "{store}");
 }
+
+/// Navigating inside a comment thread moves comment by comment, highlights the whole selected
+/// reply with the left-margin bar, and `/` search on a comment body selects that comment.
+#[test]
+fn thread_navigation_moves_comment_by_comment_and_highlights_selected_comment() {
+    let mut ctx = setup_clone!();
+    commit_file(&ctx.dir, "alpha.txt", "one\n", "commit one");
+    commit_file(&ctx.dir, "beta.txt", "two\n", "commit two");
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(&mut app, keys("ll/commit two<enter>"));
+    ctx.update(
+        &mut app,
+        keys("iroot line 1<enter>root line 2<ctrl+s>"),
+    );
+    let store = workspace_store(&ctx);
+    let thread_id = store["threads"][0]["id"].as_str().unwrap().to_owned();
+    let root_id = store["threads"][0]["comments"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    review_cli_with_input(
+        &ctx.dir,
+        &["reply", &thread_id, "--workspace", "--agent", "bot"],
+        "reply line 1\nreply line 2\n",
+    )
+    .unwrap();
+    let store = workspace_store(&ctx);
+    let reply_id = store["threads"][0]["comments"][1]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ctx.update(&mut app, keys("gr"));
+
+    // Select `commit two`, then step down once onto the thread's root comment.
+    ctx.update(&mut app, keys("/commit two<enter>j"));
+    assert!(
+        matches!(
+            &app.screen().get_selected_item().data,
+            crate::item_data::ItemData::ReviewThread { comment_id, .. } if comment_id == &root_id
+        ),
+        "first j from commit should select root comment: {:?}",
+        app.screen().get_selected_item().data
+    );
+
+    // One more j must jump directly to the reply (skipping root body lines and blank separator).
+    ctx.update(&mut app, keys("j"));
+    assert!(
+        matches!(
+            &app.screen().get_selected_item().data,
+            crate::item_data::ItemData::ReviewComment { comment_id, .. } if comment_id == &reply_id
+        ),
+        "second j should jump straight to reply comment: {:?}",
+        app.screen().get_selected_item().data
+    );
+
+    // The left-margin selection bar must span the reply's header and body, not the root comment.
+    let buf = ctx.redact_buffer();
+    let rows: Vec<&str> = buf.lines().collect();
+    let row_of = |needle: &str| {
+        rows.iter()
+            .find(|r| r.contains(needle))
+            .unwrap_or_else(|| panic!("missing row containing {needle:?} in {rows:#?}"))
+    };
+    assert!(
+        !row_of("root line 1").starts_with('▌'),
+        "root body should not have selection bar while reply is selected: {}",
+        row_of("root line 1")
+    );
+    assert!(
+        row_of("bot").starts_with('▌'),
+        "reply header should have selection bar: {}",
+        row_of("bot")
+    );
+    assert!(
+        row_of("reply line 1").starts_with('▌'),
+        "reply body line 1 should have selection bar: {}",
+        row_of("reply line 1")
+    );
+    assert!(
+        row_of("reply line 2").starts_with('▌'),
+        "reply body line 2 should have selection bar: {}",
+        row_of("reply line 2")
+    );
+
+    // One more j must exit the thread directly onto `commit one`.
+    ctx.update(&mut app, keys("j"));
+    assert!(
+        matches!(
+            &app.screen().get_selected_item().data,
+            crate::item_data::ItemData::Commit { .. }
+        ),
+        "j from last comment in thread should jump straight to next commit: {:?}",
+        app.screen().get_selected_item().data
+    );
+
+    // Searching for text in a comment body must select that comment's selectable header.
+    ctx.update(&mut app, keys("/reply line 2<enter>"));
+    let selected = app.screen().get_selected_item();
+    assert!(
+        !selected.unselectable
+            && matches!(
+                &selected.data,
+                crate::item_data::ItemData::ReviewComment { comment_id, .. } if comment_id == &reply_id
+            ),
+        "search inside reply body should select reply header: {:?} (unselectable={})",
+        selected.data,
+        selected.unselectable
+    );
+}
