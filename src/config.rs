@@ -124,7 +124,7 @@ pub struct GeneralConfig {
     /// `git log -p`, and a commit opened from the log.
     #[serde(default)]
     pub start_folded: bool,
-    /// Whether features still being built are on: code review, and messages to agents.
+    /// Whether features still being built are on. No feature is behind it now.
     #[serde(default)]
     pub experimental: bool,
     /// Blank lines above the PR summary at the top of a PR screen.
@@ -825,10 +825,7 @@ fn build(file: Figment, git: Figment) -> Res<Config> {
     if let Some(feature_keys) = users_feature_keys(&git)?.or(users_feature_keys(&file)?) {
         general.diff_renderer.feature_keys = feature_keys;
     }
-    let mut menus = bindings_config.menus;
-    if !general.experimental {
-        unbind_experimental(&mut menus);
-    }
+    let menus = bindings_config.menus;
     let mut binding_errors = Vec::new();
     let mut bindings = Bindings::from_menus(menus, &mut binding_errors).set_by_user(
         &default_bindings.menus,
@@ -871,59 +868,9 @@ pub fn config_path() -> PathBuf {
 #[cfg(test)]
 pub(crate) const TEST_SEARCH_HIGHLIGHT_BG: Color = Color::LightYellow;
 
-/// What is said of a command of an experimental feature, while they are off.
-pub(crate) const NOT_EXPERIMENTAL: &str =
-    "This is experimental: set experimental = true in git config's [delta] section to use it";
-
-/// The operations of experimental features (see [`GeneralConfig::experimental`]): code review,
-/// and messages to agents. `.`, opening a file whole, is not one, though only with them are its
-/// lines commented on.
-const EXPERIMENTAL_OPS: [Op; 9] = [
-    Op::OpenMenu(Menu::Pr),
-    Op::ToggleViewed,
-    Op::ShowOnGithub,
-    Op::WriteComment,
-    Op::EditComment,
-    Op::ToggleLocalOnly,
-    Op::MessageAgent,
-    Op::CancelAgent,
-    Op::PrToggleWalkthrough,
-];
-
-/// The settings of experimental features, by their names in git config.
-pub(crate) const EXPERIMENTAL_SETTINGS: [&str; 5] = [
-    "experimental",
-    "send-message-command",
-    "pr-summary-style",
-    "pr-summary-top-margin",
-    "agent-prompt",
-];
-
-/// Whether `op`, in `menu`, is an experimental feature's (see [`EXPERIMENTAL_OPS`]): the PR menu's
-/// are too.
-pub(crate) fn is_experimental(menu: &str, op: &str) -> bool {
-    // As git config writes them too, with dashes.
-    let (menu, op) = (menu.replace('-', "_"), op.replace('-', "_"));
-    menu == Menu::Pr.as_ref() || EXPERIMENTAL_OPS.iter().any(|o| o.config_name() == op)
-}
-
-/// `menus` without the bindings of experimental features.
-fn unbind_experimental(menus: &mut BTreeMap<Menu, BTreeMap<Op, Vec<String>>>) {
-    menus.retain(|menu, _| *menu != Menu::Pr);
-    for ops in menus.values_mut() {
-        ops.retain(|op, _| !EXPERIMENTAL_OPS.contains(op));
-    }
-}
-
-/// The tests' config, with experimental features on.
+/// The tests' config.
 #[cfg(test)]
 pub(crate) fn init_test_config() -> Res<Config> {
-    init_test_config_with(true)
-}
-
-/// The tests' config, with experimental features on or off.
-#[cfg(test)]
-pub(crate) fn init_test_config_with(experimental: bool) -> Res<Config> {
     let FigmentConfig {
         mut general,
         mut style,
@@ -934,7 +881,6 @@ pub(crate) fn init_test_config_with(experimental: bool) -> Res<Config> {
         .map_err(Box::new)
         .map_err(Error::Config)?;
 
-    general.experimental = experimental;
     general.always_show_help.enabled = false;
     general.refresh_on_file_change.enabled = false;
     general.status_cursor_on_changes = false;
@@ -946,26 +892,17 @@ pub(crate) fn init_test_config_with(experimental: bool) -> Res<Config> {
         mods: None,
     };
 
-    let mut menus = bindings_config.menus;
-    if !experimental {
-        unbind_experimental(&mut menus);
-    }
     let mut binding_errors = Vec::new();
-    let bindings = Bindings::from_menus(menus, &mut binding_errors);
+    let bindings = Bindings::from_menus(bindings_config.menus, &mut binding_errors);
     let picker_bindings = PickerBindings::from_config(bindings_config.picker, &mut binding_errors);
     assert!(binding_errors.is_empty(), "{binding_errors:?}");
-    let file = if experimental {
-        Figment::from(Toml::string("[general]\nexperimental = true\n"))
-    } else {
-        Figment::new()
-    };
     Ok(Config {
         general,
         style,
         bindings,
         picker_bindings,
         binding_errors,
-        file,
+        file: Figment::new(),
     })
 }
 

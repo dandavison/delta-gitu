@@ -209,7 +209,6 @@ fn unattached_commit_thread_can_be_reattached_and_dismissed() {
 #[test]
 fn log_p_refuses_diff_line_comments_and_allows_commit_comments() {
     let mut ctx = setup_clone!();
-    ctx.config().general.experimental = true;
     commit_file(&ctx.dir, "alpha.txt", "hello from commit\n", "add alpha");
 
     let mut app = ctx.init_app_as_pager_of(&["git", "log", "-p"]);

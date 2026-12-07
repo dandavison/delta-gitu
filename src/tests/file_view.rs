@@ -683,7 +683,6 @@ fn file_view_threads_persist_across_branch_switches() {
 #[test]
 fn file_view_opens_and_takes_comments_without_head_commit() {
     let mut ctx = setup_clone!();
-    ctx.config().general.experimental = true;
     let empty_repo = ctx.dir.join("empty-repo");
     fs::create_dir_all(&empty_repo).unwrap();
     run(&empty_repo, &["git", "init"]);
@@ -704,7 +703,6 @@ fn file_view_opens_and_takes_comments_without_head_commit() {
 #[test]
 fn file_view_and_threads_cli_work_outside_a_git_repo() {
     let mut ctx = setup_clone!();
-    ctx.config().general.experimental = true;
     let standalone = std::env::temp_dir().join(format!(
         "gitu-standalone-dir-{}-{}",
         std::process::id(),

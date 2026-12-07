@@ -5,12 +5,7 @@ use super::*;
 /// `ctx`'s config resolved from git config holding `gitconfig`, as delta would resolve it.
 pub(super) fn with_delta_config(mut ctx: TestContext, gitconfig: &str) -> TestContext {
     let path = ctx.dir.join(".git").join("delta.gitconfig");
-    // Experimental features on, as in the tests' own config.
-    fs::write(
-        &path,
-        format!("[delta]\n\texperimental = true\n{gitconfig}"),
-    )
-    .unwrap();
+    fs::write(&path, format!("[delta]\n{gitconfig}")).unwrap();
     crate::config::told_about(ctx.config(), path);
     let dir = ctx.dir.clone();
     let resolved = ctx.config().resolved(&dir, None).unwrap();
@@ -74,11 +69,7 @@ fn g_r_reloads_git_config() {
     );
 
     let path = ctx.dir.join(".git").join("delta.gitconfig");
-    fs::write(
-        &path,
-        "[delta]\n\texperimental = true\n\tverbose-branch-status = false\n",
-    )
-    .unwrap();
+    fs::write(&path, "[delta]\n\tverbose-branch-status = false\n").unwrap();
     ctx.update(&mut app, keys("gr"));
 
     let screen = ctx.redact_buffer();

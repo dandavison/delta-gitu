@@ -51,12 +51,12 @@ pub struct Args {
 
     /// Print instructions for an AI agent on using delta to review code with a person, as a
     /// skill: markdown with YAML front matter, which can be saved as a SKILL.md.
-    #[clap(long, action, hide = true)]
+    #[clap(long, action)]
     pub agent_instructions: bool,
 
     /// Print a diagram of the states a PR's reviews go through, locally and on GitHub, in the
     /// format given: d2, to be laid out by d2's TALA engine.
-    #[clap(long, value_enum, value_name = "FORMAT", hide = true)]
+    #[clap(long, value_enum, value_name = "FORMAT")]
     pub pr_state_machine_diagram: Option<DiagramFormat>,
 
     /// Print every setting the TUI takes from git config's [delta] section, with what it does
@@ -125,13 +125,11 @@ pub enum Commands {
     /// Read and write line-anchored comment threads on workspace files or a PR, for scripts and
     /// agents. Pass --workspace or --root <dir> to target workspace files, or --head/--base (or
     /// neither, inside a git repo) to target the current branch's PR.
-    #[command(hide = true)]
     Threads {
         #[command(subcommand)]
         command: ThreadsCommand,
     },
     /// Review operations (checkpoints, walkthroughs, and syncing with a GitHub PR).
-    #[command(hide = true)]
     Review {
         #[command(subcommand)]
         command: ReviewCommand,

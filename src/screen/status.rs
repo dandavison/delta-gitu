@@ -106,17 +106,12 @@ pub(crate) fn create(
             } else {
                 branch_status_items(&repo, &status.branch_status, &config)?.into_iter()
             }
-            // A local PR is an experimental feature's.
-            .chain(
-                pr_items(&repo, status.branch_status.local.as_deref(), &config)
-                    .into_iter()
-                    .filter(|_| config.general.experimental),
-            )
-            .chain(
-                listener_items(&repo, status.branch_status.local.as_deref())
-                    .into_iter()
-                    .filter(|_| config.general.experimental),
-            )
+            .chain(pr_items(
+                &repo,
+                status.branch_status.local.as_deref(),
+                &config,
+            ))
+            .chain(listener_items(&repo, status.branch_status.local.as_deref()))
             .chain(if untracked.is_empty() {
                 vec![]
             } else {
@@ -183,7 +178,7 @@ pub(crate) fn create(
 
     screen.is_status = true;
     screen.enable_lazy_difftastic(Rc::clone(&screen_repo));
-    if config.general.experimental && screen_repo.workdir().is_some() {
+    if screen_repo.workdir().is_some() {
         crate::ops::pr::attach_workspace_threads(&mut screen, &screen_repo)?;
     }
     // Unstaged files come before staged ones, and are the only other files here.

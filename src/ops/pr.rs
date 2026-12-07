@@ -770,7 +770,7 @@ pub(crate) fn sync_workspace_threads(
     if screen.threads.as_ref().is_some_and(|t| t.pr().is_some()) {
         return Ok(());
     }
-    let mode = if screen.config.general.experimental && repo.workdir().is_some() {
+    let mode = if repo.workdir().is_some() {
         screen.git_command.as_ref().and_then(|git| {
             let git = git.borrow();
             if git.is_workdir_diff(repo) {
@@ -806,8 +806,8 @@ pub(crate) fn sync_workspace_threads(
 }
 
 /// Build the file view screen for `disk_path` (displayed as `display_path` relative to `root`), at
-/// `line` if given, with workspace threads under their lines when experimental features are
-/// enabled. Works with or without a git repository.
+/// `line` if given, with workspace threads under their lines. Works with or without a git
+/// repository.
 pub(crate) fn file_screen(
     config: Arc<crate::config::Config>,
     repo: Option<Rc<git2::Repository>>,
@@ -821,30 +821,18 @@ pub(crate) fn file_screen(
         .as_deref()
         .map(|r| r.workdir().unwrap_or(r.path()).to_path_buf())
         .unwrap_or_else(|| root.clone());
-    let mut screen = if config.general.experimental {
-        let backend = WorkspaceThreads::new(root, repo.as_deref())?;
-        let threads = Rc::new(OpenThreads::for_workspace(Rc::new(backend))?);
-        let decorator = workspace_decorator(Rc::clone(&threads), config_dir);
-        let mut screen = screen::pager::whole(
-            Arc::clone(&config),
-            repo,
-            params,
-            disk_path,
-            display_path.clone(),
-            decorator,
-        )?;
-        screen.show_threads(threads);
-        screen
-    } else {
-        screen::pager::whole(
-            config,
-            repo,
-            params,
-            disk_path,
-            display_path.clone(),
-            Rc::new(|_params, items| items),
-        )?
-    };
+    let backend = WorkspaceThreads::new(root, repo.as_deref())?;
+    let threads = Rc::new(OpenThreads::for_workspace(Rc::new(backend))?);
+    let decorator = workspace_decorator(Rc::clone(&threads), config_dir);
+    let mut screen = screen::pager::whole(
+        config,
+        repo,
+        params,
+        disk_path,
+        display_path.clone(),
+        decorator,
+    )?;
+    screen.show_threads(threads);
     screen.file = Some(display_path);
     if let Some(line) = line {
         screen.select_matching(|data| new_line_of(data) == Some(line));
@@ -1276,12 +1264,10 @@ fn all_agent_prompts(config: &crate::config::Config) -> std::collections::BTreeM
     prompts
 }
 
-/// Whether `name` is a built-in or user-configured agent prompt (when experimental features are
-/// enabled).
+/// Whether `name` is a built-in or user-configured agent prompt.
 pub(crate) fn is_agent_prompt(config: &crate::config::Config, name: &str) -> bool {
-    config.general.experimental
-        && (config.general.agent_prompts.contains_key(name)
-            || BUILTIN_PROMPTS.iter().any(|(k, _)| *k == name))
+    config.general.agent_prompts.contains_key(name)
+        || BUILTIN_PROMPTS.iter().any(|(k, _)| *k == name)
 }
 
 /// Resolve an agent prompt value: if it starts with `@`, read the prompt text from that file path

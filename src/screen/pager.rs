@@ -61,7 +61,7 @@ fn create_decorated(
     decorate: Option<Decorate>,
 ) -> Res<Screen> {
     let source = Source::of(paged, &config.general.hide);
-    let workspace = if decorate.is_none() && config.general.experimental {
+    let workspace = if decorate.is_none() {
         if let Some(repo) = repo.as_deref() {
             if repo.workdir().is_some()
                 && let Some(git) = source.git_command()

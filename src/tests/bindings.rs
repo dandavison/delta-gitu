@@ -223,12 +223,9 @@ fn toggle_stage_stages_unstaged_and_unstages_staged() {
 /// A user-configured feature-key steals a conflicting default top-level binding without error.
 #[test]
 fn feature_key_steals_conflicting_default_binding() {
-    let config = crate::config::configured_with(
-        "",
-        "[delta]\n\texperimental = true\n\tfeature-key = comments-compact W\n",
-        None,
-    )
-    .expect("feature-key on a default top-level key should succeed");
+    let config =
+        crate::config::configured_with("", "[delta]\n\tfeature-key = comments-compact W\n", None)
+            .expect("feature-key on a default top-level key should succeed");
     assert_eq!(
         config
             .general

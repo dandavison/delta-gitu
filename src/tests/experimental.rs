@@ -6,25 +6,19 @@ use super::local_pr::{review_cli_with_input, setup};
 use super::*;
 use clap::Parser;
 
-/// The app in `ctx`, with experimental features off.
-fn init_app_off(ctx: &mut TestContext) -> crate::app::App {
-    *ctx.config() = crate::config::init_test_config_with(false).unwrap();
-    ctx.init_app()
-}
-
 /// The help lists the review menu, and `R R` opens the branch's review.
 #[test]
 fn there_are_review_keys() {
     let mut ctx = setup_clone_wide!();
     setup(&mut ctx);
-    let mut app = init_app_off(&mut ctx);
+    let mut app = ctx.init_app();
 
     ctx.update(&mut app, keys("h"));
     let help = ctx.redact_buffer();
     assert!(help.contains("R Review"), "{help}");
 
     drop(app);
-    let mut app = init_app_off(&mut ctx);
+    let mut app = ctx.init_app();
     ctx.update(&mut app, keys("RR"));
     let screen = ctx.redact_buffer();
     assert!(screen.contains("added: added.txt"), "{screen}");
@@ -35,7 +29,7 @@ fn there_are_review_keys() {
 fn dot_opens_a_file_whole_that_takes_comments() {
     let mut ctx = setup_clone!();
     setup(&mut ctx);
-    let mut app = init_app_off(&mut ctx);
+    let mut app = ctx.init_app();
 
     ctx.update(&mut app, keys(".lines<enter>/new<enter>"));
     assert!(
@@ -61,7 +55,7 @@ fn the_status_view_shows_the_review() {
     )
     .unwrap();
 
-    let mut app = init_app_off(&mut ctx);
+    let mut app = ctx.init_app();
     ctx.update(&mut app, keys(""));
 
     let screen = ctx.redact_buffer();
@@ -72,7 +66,7 @@ fn the_status_view_shows_the_review() {
 #[test]
 fn review_flags_run() {
     let mut ctx = setup_clone!();
-    let config = std::sync::Arc::new(crate::config::init_test_config_with(false).unwrap());
+    let config = std::sync::Arc::new(crate::config::init_test_config().unwrap());
     for args in [
         &["gitu", "--agent-instructions"][..],
         &["gitu", "--pr-state-machine-diagram=d2"],
@@ -111,7 +105,6 @@ fn help_mentions_review() {
 #[test]
 fn show_config_lists_theirs() {
     let mut ctx = setup_clone!();
-    *ctx.config() = crate::config::init_test_config_with(false).unwrap();
     let dir = ctx.dir.clone();
 
     let shown = crate::show_config::settings(ctx.config(), &dir).unwrap();

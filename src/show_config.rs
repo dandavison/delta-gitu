@@ -67,20 +67,15 @@ pub(crate) fn settings(config: &Config, dir: &Path) -> Res<Vec<Shown>> {
         .clone()
         .merge(config.file.clone())
         .merge(git.clone());
-    let experimental = config.general.experimental;
-
     let mut shown = vec![];
-    for documented in documented(&parsed, experimental)? {
+    for documented in documented(&parsed)? {
         let Documented {
             setting,
             description,
             default,
         } = documented;
         let path = setting.path.join(".");
-        let mut values = strings(values.find_value(&path).ok(), setting.kind, &setting.name)?;
-        if !experimental {
-            values.retain(|binding| setting.kind != Kind::Bindings || !theirs(binding));
-        }
+        let values = strings(values.find_value(&path).ok(), setting.kind, &setting.name)?;
         shown.push(Shown {
             values,
             default,
@@ -91,10 +86,6 @@ pub(crate) fn settings(config: &Config, dir: &Path) -> Res<Vec<Shown>> {
         });
     }
 
-    // The comment-* options are experimental features'.
-    if !experimental {
-        return Ok(shown);
-    }
     let options = renderer.options.get(dir, None, &OPTION_NAMES);
     for (option, value) in OPTIONS.iter().zip(options) {
         let default = match option.name {
@@ -141,24 +132,17 @@ fn parsed_defaults() -> Res<Value> {
 }
 
 /// Every setting the TUI takes from git config, with what it does and its default in
-/// `defaults`, in alphabetical order. Experimental features' settings and key bindings are left
-/// out unless `experimental`.
-fn documented(defaults: &Value, experimental: bool) -> Res<Vec<Documented>> {
+/// `defaults`, in alphabetical order.
+fn documented(defaults: &Value) -> Res<Vec<Documented>> {
     let descriptions = descriptions(DEFAULT_CONFIG);
     let mut documented = vec![];
     for setting in config_git::settings(&Figment::from(Serialized::defaults(defaults))) {
-        if !experimental && crate::config::EXPERIMENTAL_SETTINGS.contains(&setting.name.as_str()) {
-            continue;
-        }
         let path = setting.path.join(".");
-        let mut default = strings(
+        let default = strings(
             defaults.find_ref(&path).cloned(),
             setting.kind,
             &setting.name,
         )?;
-        if !experimental {
-            default.retain(|binding| setting.kind != Kind::Bindings || !theirs(binding));
-        }
         documented.push(Documented {
             description: description(&setting, &descriptions),
             default,
@@ -167,13 +151,6 @@ fn documented(defaults: &Value, experimental: bool) -> Res<Vec<Documented>> {
     }
     documented.sort_by(|a, b| a.setting.name.cmp(&b.setting.name));
     Ok(documented)
-}
-
-/// Whether `binding`, as `bind` takes one, is an experimental feature's.
-fn theirs(binding: &str) -> bool {
-    let (path, _) = binding.split_once(' ').unwrap_or((binding, ""));
-    let (menu, op) = path.split_once('.').unwrap_or((path, ""));
-    crate::config::is_experimental(menu, op)
 }
 
 /// What `setting` does, from `descriptions`.
@@ -189,12 +166,12 @@ fn description(setting: &config_git::Setting, descriptions: &HashMap<String, Str
 }
 
 /// Every setting the TUI takes from git config, with what it does and its default, as `-h` and
-/// `--help` list them. Help is printed before any config is read, so it lists the settings as
-/// they are with experimental features off, and shows defaults rather than values.
+/// `--help` list them. Help is printed before any config is read, so it shows defaults rather
+/// than values.
 fn help_settings() -> &'static [Documented] {
     static SETTINGS: LazyLock<Vec<Documented>> = LazyLock::new(|| {
         let mut documented = parsed_defaults()
-            .and_then(|defaults| documented(&defaults, false))
+            .and_then(|defaults| documented(&defaults))
             .expect("gitu's defaults are valid");
         // The default key bindings are too many to list; ? lists them.
         for setting in &mut documented {
@@ -202,6 +179,24 @@ fn help_settings() -> &'static [Documented] {
                 setting.default.clear();
             }
         }
+        // The comment-* options are delta's, so their defaults are those with no color mode.
+        documented.extend(OPTIONS.iter().map(|option| {
+            Documented {
+                setting: config_git::Setting {
+                    name: option.name.to_owned(),
+                    path: vec![option.name.to_owned()],
+                    kind: Kind::Str,
+                },
+                description: option.description.to_owned(),
+                default: option
+                    .default
+                    .filter(|default| !default.is_empty())
+                    .map(str::to_owned)
+                    .into_iter()
+                    .collect(),
+            }
+        }));
+        documented.sort_by(|a, b| a.setting.name.cmp(&b.setting.name));
         documented
     });
     &SETTINGS

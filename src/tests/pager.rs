@@ -2664,12 +2664,11 @@ index 1111111..2222222 100644
     let _ = fs::remove_dir_all(&standalone);
 }
 
-/// Paging a piped unified diff outside a git repository attaches workspace threads when
-/// experimental features are enabled, so comments and agent messages work on the diff.
+/// Paging a piped unified diff outside a git repository attaches workspace threads, so comments
+/// and agent messages work on the diff.
 #[test]
 fn piped_diff_takes_workspace_comments_without_a_git_repo() {
     let mut ctx = setup_clone!();
-    ctx.config().general.experimental = true;
     let standalone = std::env::temp_dir().join(format!(
         "gitu-pager-comments-no-repo-{}-{}",
         std::process::id(),

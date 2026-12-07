@@ -178,7 +178,6 @@ fn words(text: &str) -> String {
 #[test]
 fn short_help_lists_every_setting_on_a_line() {
     let mut ctx = setup_clone!();
-    *ctx.config() = crate::config::init_test_config_with(false).unwrap();
     let shown = shown(&mut ctx, &[]);
     let help = help("-h");
     for setting in &shown {
@@ -208,7 +207,6 @@ fn short_help_lists_every_setting_on_a_line() {
 #[test]
 fn long_help_lists_every_setting_with_what_it_does_and_its_default() {
     let mut ctx = setup_clone!();
-    *ctx.config() = crate::config::init_test_config_with(false).unwrap();
     let shown = shown(&mut ctx, &[]);
     let help = words(&help("--help"));
     for setting in &shown {
@@ -229,25 +227,20 @@ fn long_help_lists_every_setting_with_what_it_does_and_its_default() {
     assert!(!help.contains("root.quit q"), "{help}");
 }
 
-/// `--show-config` lists the settings in alphabetical order, experimental features' with the
-/// others.
+/// `--show-config` lists the settings in alphabetical order.
 #[test]
 fn show_config_lists_the_settings_alphabetically() {
-    for experimental in [false, true] {
-        let mut ctx = setup_clone!();
-        *ctx.config() = crate::config::init_test_config_with(experimental).unwrap();
-        let names: Vec<String> = shown(&mut ctx, &[]).into_iter().map(|s| s.name).collect();
-        let mut sorted = names.clone();
-        sorted.sort();
-        assert_eq!(names, sorted, "experimental = {experimental}");
-    }
+    let mut ctx = setup_clone!();
+    let names: Vec<String> = shown(&mut ctx, &[]).into_iter().map(|s| s.name).collect();
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted);
 }
 
 /// `-h` and `--help` list the settings in alphabetical order.
 #[test]
 fn help_lists_the_settings_alphabetically() {
     let mut ctx = setup_clone!();
-    *ctx.config() = crate::config::init_test_config_with(false).unwrap();
     let all: Vec<String> = shown(&mut ctx, &[]).into_iter().map(|s| s.name).collect();
     for flag in ["-h", "--help"] {
         let help = help(flag);
