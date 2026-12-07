@@ -243,3 +243,288 @@ fn cli_threads_comment_with_commit_creates_commit_thread() {
     let screen = super::pr::screen_text(&ctx);
     assert!(screen.contains("cli commit comment"), "{screen}");
 }
+
+/// When a commit thread above the viewport grows (progress comment) or changes size (final reply),
+/// `redecorate` must keep the viewport and cursor on the exact same commit without jumping.
+#[test]
+fn log_view_stays_still_when_commit_thread_above_viewport_grows_and_shrinks() {
+    let mut ctx = setup_clone!();
+    for i in 1..=15 {
+        commit_file(
+            &ctx.dir,
+            &format!("f{i:02}.txt"),
+            &format!("line {i}\n"),
+            &format!("commit {i:02}"),
+        );
+    }
+    let mut app = init_app(&mut ctx);
+    ctx.update(&mut app, keys("ll/commit 15<enter>itop question<ctrl+s>"));
+    let store = workspace_store(&ctx);
+    let thread_id = store["threads"][0]["id"].as_str().unwrap().to_owned();
+
+    // Scroll down to commit 03 (well below commit 15's thread).
+    ctx.update(&mut app, keys("/commit 03<enter>"));
+    let before_cursor_id = app.screen().get_selected_item().id;
+    let before_screen = super::pr::screen_text(&ctx);
+    assert!(before_screen.contains("commit 03"), "{before_screen}");
+
+    // Add a multi-line progress comment on commit 15's thread and redecorate.
+    review_cli_with_input(
+        &ctx.dir,
+        &["progress", &thread_id, "--workspace", "--agent", "bot"],
+        "line 1\nline 2\nline 3\nline 4\n",
+    )
+    .unwrap();
+    app.screen()
+        .threads
+        .as_ref()
+        .unwrap()
+        .reread_threads()
+        .unwrap();
+    app.screen_mut().redecorate();
+    ctx.update(&mut app, vec![crossterm::event::Event::FocusGained]);
+
+    assert_eq!(
+        app.screen().get_selected_item().id,
+        before_cursor_id,
+        "cursor jumped after progress comment above viewport"
+    );
+    assert_eq!(
+        super::pr::screen_text(&ctx),
+        before_screen,
+        "viewport jumped after progress comment above viewport"
+    );
+
+    // Replace with a single-line reply (shrinks the thread) and redecorate.
+    review_cli_with_input(
+        &ctx.dir,
+        &["reply", &thread_id, "--workspace", "--agent", "bot"],
+        "Done.\n",
+    )
+    .unwrap();
+    app.screen()
+        .threads
+        .as_ref()
+        .unwrap()
+        .reread_threads()
+        .unwrap();
+    app.screen_mut().redecorate();
+    ctx.update(&mut app, vec![crossterm::event::Event::FocusGained]);
+
+    assert_eq!(
+        app.screen().get_selected_item().id,
+        before_cursor_id,
+        "cursor jumped after reply shrunk thread above viewport"
+    );
+    assert_eq!(
+        super::pr::screen_text(&ctx),
+        before_screen,
+        "viewport jumped after reply shrunk thread above viewport"
+    );
+}
+
+/// Scrolling the viewport past the cursor (`ctrl+e`) while a thread is pulsing must not yank the
+/// cursor back on screen or jump the viewport on pulse ticks.
+#[test]
+fn scrolling_past_cursor_while_thread_pulses_does_not_jump_viewport_or_cursor() {
+    let mut ctx = setup_clone!();
+    ctx.config().general.send_message_command = Some("cat > /dev/null".to_owned());
+    for i in 1..=20 {
+        commit_file(
+            &ctx.dir,
+            &format!("f{i:02}.txt"),
+            &format!("line {i}\n"),
+            &format!("commit {i:02}"),
+        );
+    }
+    let mut app = init_app(&mut ctx);
+    ctx.update(
+        &mut app,
+        keys("ll/commit 20<enter>iquestion<ctrl+s>/question<enter>@go<enter>"),
+    );
+    assert!(app.screen().threads.as_ref().unwrap().pulsing.get());
+
+    // Scroll the viewport down with ctrl+e until the cursor (on commit 20's thread) is off screen.
+    for _ in 0..15 {
+        ctx.update(&mut app, keys("<ctrl+e>"));
+    }
+    let cursor_after_scroll = app.screen().get_selected_item().id;
+    let screen_after_scroll = super::pr::screen_text(&ctx);
+
+    // Simulate a pulse tick (Event::None -> is_tick = true -> screen.redecorate()).
+    app.update(&mut ctx.term, None).unwrap();
+
+    assert_eq!(
+        app.screen().get_selected_item().id,
+        cursor_after_scroll,
+        "pulse tick yanked cursor after ctrl+e scroll"
+    );
+    assert_eq!(
+        super::pr::screen_text(&ctx),
+        screen_after_scroll,
+        "pulse tick jumped viewport after ctrl+e scroll"
+    );
+}
+
+/// Deleting a reply in a commit thread must keep the thread at the same screen row (no jump).
+#[test]
+fn deleting_a_comment_keeps_thread_at_same_screen_row() {
+    let mut ctx = setup_clone!();
+    for i in 1..=10 {
+        commit_file(
+            &ctx.dir,
+            &format!("f{i:02}.txt"),
+            &format!("line {i}\n"),
+            &format!("commit {i:02}"),
+        );
+    }
+    let mut app = init_app(&mut ctx);
+    ctx.update(&mut app, keys("ll/commit 09<enter>ifirst comment<ctrl+s>"));
+    let store = workspace_store(&ctx);
+    let thread_id = store["threads"][0]["id"].as_str().unwrap().to_owned();
+    for j in 1..=3 {
+        review_cli_with_input(
+            &ctx.dir,
+            &["reply", &thread_id, "--workspace", "--agent", "bot"],
+            &format!("reply {j}\n"),
+        )
+        .unwrap();
+    }
+    ctx.update(&mut app, keys("gr"));
+    // Move to reply 3, then scroll so `first comment` is near the top-middle of the screen.
+    ctx.update(&mut app, keys("/reply 3<enter>"));
+    let row_of = |screen: &str, needle: &str| {
+        screen
+            .lines()
+            .position(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("missing {needle:?} in:\n{screen}"))
+    };
+    let before_buf = ctx.redact_buffer();
+    let before_first_row = row_of(&before_buf, "first comment");
+
+    // Delete reply 3 (`K` + `y`).
+    ctx.update(&mut app, keys("Ky"));
+    let after_buf = ctx.redact_buffer();
+    let after_first_row = row_of(&after_buf, "first comment");
+
+    assert_eq!(
+        after_first_row, before_first_row,
+        "thread moved on screen after deleting reply 3:\nBEFORE:\n{before_buf}\nAFTER:\n{after_buf}"
+    );
+    // Cursor should stay inside the thread (on reply 2), not jump to a commit below.
+    let selected = format!("{:?}", app.screen().get_selected_item().data);
+    assert!(
+        selected.contains("ReviewComment") || selected.contains("ReviewThread"),
+        "cursor jumped out of thread to {selected}:\n{after_buf}"
+    );
+}
+
+/// With the file watcher enabled (as in real use), commenting or deleting a comment in a commit
+/// thread writes the workspace threads JSON file. The watcher must only redecorate threads — not
+/// trigger a full `git log` refresh that jumps the comment to the bottom of the screen.
+#[test]
+fn file_watcher_on_workspace_threads_does_not_jump_log_view() {
+    let mut ctx = setup_clone!();
+    ctx.config().general.refresh_on_file_change.enabled = true;
+    for i in 1..=20 {
+        commit_file(
+            &ctx.dir,
+            &format!("f{i:02}.txt"),
+            &format!("line {i}\n"),
+            &format!("commit {i:02}"),
+        );
+    }
+    let mut app = ctx.init_app_streaming_with_args(Default::default());
+    // Wait until the initial screen finishes streaming and the file watcher has started.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.screen().is_drawing()
+        || !app
+            .state
+            .file_watcher
+            .as_ref()
+            .is_some_and(|w| w.is_watching())
+    {
+        ctx.update(&mut app, vec![crossterm::event::Event::FocusGained]);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "file watcher did not start"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    ctx.update(&mut app, keys("ll"));
+    while app.screen().is_drawing() {
+        ctx.update(&mut app, vec![crossterm::event::Event::FocusGained]);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    ctx.update(&mut app, keys("/commit 03<enter>"));
+    // Put commit 03 near the top of the screen.
+    for _ in 0..8 {
+        ctx.update(&mut app, keys("<ctrl+e>"));
+    }
+    ctx.update(&mut app, keys("ifirst comment<ctrl+s>"));
+    let row_of = |screen: &str, needle: &str| {
+        screen
+            .lines()
+            .position(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("missing {needle:?} in:\n{screen}"))
+    };
+    let before_row = row_of(&ctx.redact_buffer(), "first comment");
+
+    // Let the file watcher notice the workspace threads file write and tick the app until
+    // any refresh finishes.
+    let wait_until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while std::time::Instant::now() < wait_until || app.screen().is_drawing() {
+        ctx.update(&mut app, vec![crossterm::event::Event::FocusGained]);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    let after_buf = ctx.redact_buffer();
+    let after_row = row_of(&after_buf, "first comment");
+    assert_eq!(
+        after_row, before_row,
+        "file watcher jumped the comment from row {before_row} to row {after_row}:\n{after_buf}"
+    );
+}
+
+/// Writing the workspace threads store file must only set `pending_thread_updates` on the file
+/// watcher, never `pending_updates` (which triggers a full `git log` / `git diff` refresh).
+#[test]
+fn workspace_threads_write_sets_thread_updates_not_repo_updates() {
+    let ctx = setup_clone!();
+    let repo = git2::Repository::open(&ctx.dir).unwrap();
+    let watcher = crate::file_watcher::FileWatcher::new(&repo).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !watcher.is_watching() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "file watcher did not start"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // Drain any startup events.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let _ = watcher.pending_updates();
+    let _ = watcher.pending_thread_updates();
+
+    let ws = crate::threads::workspace::WorkspaceThreads::for_repo(&repo).unwrap();
+    ws.add_comment("file-one", 1, "hello").unwrap();
+
+    let mut saw_thread_update = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        assert!(
+            !watcher.pending_updates(),
+            "workspace threads write must not trigger full repo refresh (pending_updates)"
+        );
+        if watcher.pending_thread_updates() {
+            saw_thread_update = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        saw_thread_update,
+        "workspace threads write should trigger pending_thread_updates"
+    );
+}

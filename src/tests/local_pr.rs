@@ -4581,10 +4581,7 @@ fn send_message_command_is_given_the_message() {
         .unwrap_or_else(|e| panic!("{e}: {}", ctx.redact_buffer()));
     assert!(sent.starts_with("# Message from"), "{sent}");
     assert!(sent.contains("fix this"), "{sent}");
-    assert!(
-        sent.contains("Answer directly in your response"),
-        "{sent}"
-    );
+    assert!(sent.contains("Answer directly in your response"), "{sent}");
     assert!(
         !sent.contains(&format!("delta tui threads reply {thread} ")),
         "in-band thread message should not instruct the agent to run threads reply: {sent}"

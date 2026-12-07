@@ -11,6 +11,7 @@ use std::{
 
 pub struct FileWatcher {
     pending_updates: Arc<AtomicBool>,
+    pending_thread_updates: Arc<AtomicBool>,
     /// Whether the watcher has started watching, which it does on a thread of its own some time
     /// after [`FileWatcher::new`] returns: on macOS, registering with fseventsd has taken over
     /// half a second. A change made before then is not seen. Only tests read it, to wait for it.
@@ -29,6 +30,8 @@ impl FileWatcher {
     pub fn new(repo: &Repository) -> Res<Self> {
         let pending_updates = Arc::new(AtomicBool::new(false));
         let pending_updates_w = pending_updates.clone();
+        let pending_thread_updates = Arc::new(AtomicBool::new(false));
+        let pending_thread_updates_w = pending_thread_updates.clone();
         let errors = Arc::new(Mutex::new(vec![]));
         let errors_w = Arc::clone(&errors);
         let watching = Arc::new(AtomicBool::new(false));
@@ -43,6 +46,7 @@ impl FileWatcher {
                 &git_dir,
                 &workdir,
                 pending_updates_w,
+                pending_thread_updates_w,
                 Arc::clone(&errors_w),
                 seen_w,
             ) {
@@ -53,6 +57,7 @@ impl FileWatcher {
 
         Ok(Self {
             pending_updates,
+            pending_thread_updates,
             watching,
             seen,
             errors,
@@ -63,6 +68,8 @@ impl FileWatcher {
     pub fn for_file(file: &Path, store: &Path) -> Res<Self> {
         let pending_updates = Arc::new(AtomicBool::new(false));
         let pending_updates_w = pending_updates.clone();
+        let pending_thread_updates = Arc::new(AtomicBool::new(false));
+        let pending_thread_updates_w = pending_thread_updates.clone();
         let errors = Arc::new(Mutex::new(vec![]));
         let errors_w = Arc::clone(&errors);
         let watching = Arc::new(AtomicBool::new(false));
@@ -77,6 +84,7 @@ impl FileWatcher {
                 &file,
                 &store,
                 pending_updates_w,
+                pending_thread_updates_w,
                 Arc::clone(&errors_w),
                 seen_w,
             ) {
@@ -87,6 +95,7 @@ impl FileWatcher {
 
         Ok(Self {
             pending_updates,
+            pending_thread_updates,
             watching,
             seen,
             errors,
@@ -95,6 +104,12 @@ impl FileWatcher {
 
     pub fn pending_updates(&self) -> bool {
         self.pending_updates.swap(false, Ordering::Relaxed)
+    }
+
+    /// Whether only a threads/review store file changed (needs thread redecoration, not a full
+    /// repo refresh).
+    pub fn pending_thread_updates(&self) -> bool {
+        self.pending_thread_updates.swap(false, Ordering::Relaxed)
     }
 
     /// Whether the watcher has started watching.
@@ -137,6 +152,7 @@ fn watch(
     git_dir: &Path,
     workdir: &Path,
     pending_updates_w: Arc<AtomicBool>,
+    pending_thread_updates_w: Arc<AtomicBool>,
     errors: Arc<Mutex<Vec<String>>>,
     seen: Arc<Mutex<Vec<PathBuf>>>,
 ) -> Res<()> {
@@ -184,7 +200,7 @@ fn watch(
                 seen.lock()
                     .expect("no watcher thread panics holding it")
                     .push(path);
-                pending_updates_w.store(true, Ordering::Relaxed);
+                pending_thread_updates_w.store(true, Ordering::Relaxed);
                 break;
             }
             if workspace_store_dir
@@ -192,6 +208,14 @@ fn watch(
                 .is_some_and(|dir| path.starts_with(dir))
             {
                 continue;
+            }
+            if git_dirs.is_thread_store(&path) {
+                log::info!("Review threads changed: {:?} ({:?})", path, event.kind);
+                seen.lock()
+                    .expect("no watcher thread panics holding it")
+                    .push(path);
+                pending_thread_updates_w.store(true, Ordering::Relaxed);
+                break;
             }
             let relevant = match git_dirs.is_relevant(&path) {
                 Some(relevant) => relevant,
@@ -256,6 +280,7 @@ fn watch_file(
     file: &Path,
     store: &Path,
     pending_updates_w: Arc<AtomicBool>,
+    pending_thread_updates_w: Arc<AtomicBool>,
     errors: Arc<Mutex<Vec<String>>>,
     seen: Arc<Mutex<Vec<PathBuf>>>,
 ) -> Res<()> {
@@ -287,13 +312,18 @@ fn watch_file(
             if matches!(event.kind, EventKind::Modify(_)) && path.is_dir() {
                 continue;
             }
-            if file_target.as_deref() == Some(path.as_path())
-                || store_target.as_deref() == Some(path.as_path())
-            {
+            if file_target.as_deref() == Some(path.as_path()) {
                 seen.lock()
                     .expect("no watcher thread panics holding it")
                     .push(path);
                 pending_updates_w.store(true, Ordering::Relaxed);
+                break;
+            }
+            if store_target.as_deref() == Some(path.as_path()) {
+                seen.lock()
+                    .expect("no watcher thread panics holding it")
+                    .push(path);
+                pending_thread_updates_w.store(true, Ordering::Relaxed);
                 break;
             }
         }
@@ -326,6 +356,17 @@ struct GitDirs {
 }
 
 impl GitDirs {
+    /// Whether `path` is a delta review store file under `<common_dir>/delta/` (not a lock file).
+    fn is_thread_store(&self, path: &Path) -> bool {
+        let Ok(rel) = path.strip_prefix(&self.common_dir) else {
+            return false;
+        };
+        if path.extension().is_some_and(|ext| ext == "lock") {
+            return false;
+        }
+        rel.starts_with("delta")
+    }
+
     /// Whether a change to `path` can affect what gitu shows, or `None` if
     /// `path` is not in the repository's git directories.
     fn is_relevant(&self, path: &Path) -> Option<bool> {

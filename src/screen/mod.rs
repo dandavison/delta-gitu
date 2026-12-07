@@ -1170,15 +1170,129 @@ impl Screen {
     }
 
     /// Apply the screen's decoration again to the rows as they were built, without building
-    /// them again: what it adds has changed, as a comment box's text does with each key.
+    /// them again: what it adds has changed, as a comment box's text does with each key or a
+    /// thread grows/shrinks when an agent posts progress or a reply. Preserves the viewport
+    /// anchor and cursor by item id so the view does not jump when items above change height.
     pub(crate) fn redecorate(&mut self) {
         let Some(decorate) = &self.decorate else {
             return;
         };
+        let is_unique = |item: &Item| {
+            self.items
+                .iter()
+                .filter(|other| other.id == item.id && other.unselectable == item.unselectable)
+                .count()
+                == 1
+        };
+        let anchor_for = |idx: usize| -> Option<(ItemId, bool, usize)> {
+            (0..=idx)
+                .rev()
+                .find(|&i| is_unique(&self.items[i]))
+                .map(|base_i| {
+                    (
+                        self.items[base_i].id,
+                        self.items[base_i].unselectable,
+                        idx - base_i,
+                    )
+                })
+        };
+        let was_anchor = if !self.empty
+            && (self.scroll.item_anchor > 0 || self.scroll.offset > 0)
+            && self.scroll.item_anchor < self.items.len()
+        {
+            let anchor_i = self.scroll.item_anchor;
+            // Anchor on the nearest preceding item with a unique `(id, unselectable)` pair
+            // (e.g. a commit or comment row) plus the exact item delta, so duplicate ids (like
+            // repeated Author: or blank lines) never match an earlier commit.
+            let base = anchor_for(anchor_i);
+            let fallback_ids: Vec<(ItemId, bool)> = self.items[..anchor_i]
+                .iter()
+                .rev()
+                .filter(|item| is_unique(item))
+                .take(16)
+                .map(|item| (item.id, item.unselectable))
+                .collect();
+            Some((base, self.scroll.offset, fallback_ids))
+        } else {
+            None
+        };
+        let was_cursor = if !self.empty && self.cursor < self.items.len() {
+            let cursor_i = self.cursor;
+            let base = anchor_for(cursor_i);
+            let fallbacks: Vec<(ItemId, bool)> = self.items[..cursor_i]
+                .iter()
+                .rev()
+                .filter(|item| !item.unselectable && is_unique(item))
+                .take(16)
+                .map(|item| (item.id, item.unselectable))
+                .collect();
+            Some((base, fallbacks))
+        } else {
+            None
+        };
         let items = decorate(&self.params(), self.undecorated.clone());
         self.install_items(items);
+        if let Some((base, offset, fallback_ids)) = was_anchor {
+            if let Some((base_id, base_unselectable, delta)) = base
+                && let Some(new_base) = self
+                    .items
+                    .iter()
+                    .position(|item| item.id == base_id && item.unselectable == base_unselectable)
+            {
+                let new_anchor = (new_base + delta).min(self.items.len().saturating_sub(1));
+                self.scroll = Scroll {
+                    item_anchor: new_anchor,
+                    offset,
+                };
+            } else if let Some(new_anchor) = fallback_ids.iter().find_map(|(id, unselectable)| {
+                self.items
+                    .iter()
+                    .position(|item| item.id == *id && item.unselectable == *unselectable)
+            }) {
+                self.scroll = Scroll {
+                    item_anchor: new_anchor,
+                    offset: 0,
+                };
+            }
+        }
+        if let Some((base, fallbacks)) = was_cursor {
+            if let Some((base_id, base_unselectable, delta)) = base
+                && let Some(new_base) = self
+                    .items
+                    .iter()
+                    .position(|item| item.id == base_id && item.unselectable == base_unselectable)
+            {
+                let candidate = (new_base + delta).min(self.items.len().saturating_sub(1));
+                if !self.items[candidate].unselectable {
+                    self.cursor = candidate;
+                }
+            } else if let Some(new_cursor) = fallbacks.iter().find_map(|(id, unselectable)| {
+                self.items
+                    .iter()
+                    .position(|item| item.id == *id && item.unselectable == *unselectable)
+            }) {
+                self.cursor = new_cursor;
+            }
+        }
         self.invalidate();
-        self.update_cursor();
+        if self.is_empty() {
+            self.cursor = 0;
+            return;
+        }
+        self.clamp_scroll();
+        self.clamp_cursor();
+        // Keep an off-screen cursor where the user scrolled past it rather than yanking it to
+        // screen center on pulse/progress redecorations, and never scroll the viewport when
+        // stepping off a removed/unselectable item.
+        let nav_mode = self.selected_item_nav_mode();
+        if !self.is_selectable(self.cursor, nav_mode) {
+            let prev = self.find_previous(nav_mode);
+            if self.is_selectable(prev, nav_mode) {
+                self.cursor = prev;
+            } else {
+                self.cursor = self.find_next(nav_mode);
+            }
+        }
     }
 
     /// Make `items`, as built, the screen's, with its decoration added.

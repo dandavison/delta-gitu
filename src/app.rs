@@ -439,9 +439,14 @@ impl App {
         for error in watcher_errors {
             self.display_error(error);
         }
-        if let Some(file_watcher) = &mut self.state.file_watcher
-            && file_watcher.pending_updates()
-        {
+        let (repo_changed, threads_changed) = match &mut self.state.file_watcher {
+            Some(file_watcher) => (
+                file_watcher.pending_updates(),
+                file_watcher.pending_thread_updates(),
+            ),
+            None => (false, false),
+        };
+        if repo_changed {
             let busy = term.busy(
                 &Op::Refresh.doing(),
                 crate::style::Style::from(&self.state.config.style.info_msg),
@@ -455,6 +460,18 @@ impl App {
             if busy.finish() {
                 self.stage_redraw();
             }
+        } else if threads_changed {
+            let ask = self.reread_review_threads()?;
+            if let Some(pr) = ask {
+                let asking = crate::ops::pr::ask_github(self, pr, None, None);
+                self.ask_github(asking)?;
+            }
+            for screen in &mut self.state.screens {
+                if screen.threads.is_some() {
+                    screen.redecorate();
+                }
+            }
+            self.stage_redraw();
         }
 
         let finished = self.finish_screens();
