@@ -2245,7 +2245,9 @@ impl Screen {
     /// nearest selectable item it is nested under.
     fn selected_by_match(&self, item_i: usize) -> usize {
         let item = &self.items[item_i];
-        if !item.unselectable || !matches!(item.data, ItemData::Raw(_)) {
+        if !item.unselectable
+            || !matches!(item.data, ItemData::Raw(_) | ItemData::ReviewComment { .. })
+        {
             return item_i;
         }
 

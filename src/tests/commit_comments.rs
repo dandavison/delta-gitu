@@ -588,7 +588,7 @@ fn thread_navigation_moves_comment_by_comment_and_highlights_selected_comment() 
     ctx.update(&mut app, keys("ll/commit two<enter>"));
     ctx.update(
         &mut app,
-        keys("iroot line 1<enter>root line 2<ctrl+s>"),
+        keys("iroot line 1<shift+enter>root line 2<ctrl+s>"),
     );
     let store = workspace_store(&ctx);
     let thread_id = store["threads"][0]["id"].as_str().unwrap().to_owned();
@@ -627,8 +627,9 @@ fn thread_navigation_moves_comment_by_comment_and_highlights_selected_comment() 
             &app.screen().get_selected_item().data,
             crate::item_data::ItemData::ReviewComment { comment_id, .. } if comment_id == &reply_id
         ),
-        "second j should jump straight to reply comment: {:?}",
-        app.screen().get_selected_item().data
+        "second j should jump straight to reply comment: {:?}\n{}",
+        app.screen().get_selected_item().data,
+        ctx.redact_buffer()
     );
 
     // The left-margin selection bar must span the reply's header and body, not the root comment.

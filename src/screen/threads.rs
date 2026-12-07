@@ -1330,9 +1330,10 @@ fn thread_rows(
             notes.push(if pulsing { "writing" } else { "unfinished" }.to_owned());
         }
         let notes = (!notes.is_empty()).then(|| format!("({})", notes.join(", ")));
-        let comment_item = |row_i: usize, depth: usize, row: Row| Item {
+        let comment_item = |row_i: usize, depth: usize, unselectable: bool, row: Row| Item {
             id: hash(("review_comment", &thread.id, comment_i, row_i)),
             depth,
+            unselectable,
             data: ItemData::ReviewComment {
                 url: comment.url.clone(),
                 thread_id: thread.id.clone(),
@@ -1342,8 +1343,13 @@ fn thread_rows(
             ..Default::default()
         };
         if !first {
-            // A blank row, in the comment style, between one comment and the next.
-            items.push(comment_item(BLANK_ROW, row_depth(headed), blank()));
+            // A blank row, in the comment style, between one comment and the next. At `depth + 1`
+            // (not `depth + 2`) so the previous comment's selection bar stops before it.
+            items.push(blank_item(
+                hash(("review_comment", &thread.id, comment_i, BLANK_ROW)),
+                row_depth(headed),
+                blank(),
+            ));
         }
         first = false;
         for (row_i, row) in comment_rows(comment, notes.as_deref(), frame.text_width, options, md)
@@ -1352,7 +1358,12 @@ fn thread_rows(
         {
             let row = frame.row(row);
             if headed {
-                items.push(comment_item(row_i, depth + 1, row));
+                let (item_depth, unselectable) = if row_i == 0 {
+                    (depth + 1, false)
+                } else {
+                    (depth + 2, true)
+                };
+                items.push(comment_item(row_i, item_depth, unselectable, row));
                 continue;
             }
             headed = true;
