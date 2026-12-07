@@ -793,8 +793,7 @@ pub(crate) fn message_matches_listener(to: Option<&str>, agent: Option<&str>) ->
     }
 }
 
-/// Metadata passed to `send-message-command` via `DELTA_*` environment variables (and `{branch}` /
-/// `{agent}` placeholders).
+/// Metadata passed to `send-message-command` via `DELTA_*` environment variables.
 pub(crate) struct SendMessageContext<'a> {
     pub branch: Option<&'a str>,
     pub agent: Option<&'a str>,
@@ -803,9 +802,9 @@ pub(crate) struct SendMessageContext<'a> {
     pub target: &'a str,
 }
 
-/// Run `command`, `send-message-command`, in `dir`, with `{branch}` and `{agent}` filled in
-/// (empty if none), `DELTA_BRANCH`, `DELTA_AGENT`, `DELTA_COMMIT`, `DELTA_THREAD`, and
-/// `DELTA_TARGET` set in the environment, and `message` on stdin.
+/// Run `command`, `send-message-command`, in `dir`, with `DELTA_BRANCH`, `DELTA_AGENT`,
+/// `DELTA_COMMIT`, `DELTA_THREAD`, and `DELTA_TARGET` set in the environment and `message` on
+/// stdin.
 pub(crate) fn run_send_message_command_in(
     dir: &Path,
     ctx: &SendMessageContext<'_>,
@@ -819,20 +818,9 @@ pub(crate) fn run_send_message_command_in(
             "Couldn't send the message: send-message-command {why}"
         ))
     };
-    let branch_quoted = ctx
-        .branch
-        .map(|b| shell_words::quote(b).into_owned())
-        .unwrap_or_default();
-    let agent_quoted = ctx
-        .agent
-        .map(|a| shell_words::quote(a).into_owned())
-        .unwrap_or_default();
-    let command = command
-        .replace("{branch}", &branch_quoted)
-        .replace("{agent}", &agent_quoted);
     let mut child = Command::new("sh")
         .arg("-c")
-        .arg(&command)
+        .arg(command)
         .current_dir(dir)
         .env("DELTA_BRANCH", ctx.branch.unwrap_or(""))
         .env("DELTA_AGENT", ctx.agent.unwrap_or(""))

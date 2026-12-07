@@ -4561,13 +4561,13 @@ fn with_send_message_command(ctx: &mut TestContext, command: &str) {
     ctx.config().general.send_message_command = Some(command.to_owned());
 }
 
-/// With `send-message-command` set, `@` runs it with `{branch}` filled in and the message on
-/// stdin, as `listen` would print it, and the message counts as delivered.
+/// With `send-message-command` set, `@` runs it with `DELTA_BRANCH` in the environment and the
+/// message on stdin, and the message counts as delivered.
 #[test]
 fn send_message_command_is_given_the_message() {
     let mut ctx = setup_clone!();
     setup(&mut ctx);
-    with_send_message_command(&mut ctx, "cat > .git/sent-to-{branch}");
+    with_send_message_command(&mut ctx, "cat > \".git/sent-to-$DELTA_BRANCH\"");
     let mut app = init_app(&mut ctx);
     ctx.update(&mut app, keys("RR/new<enter>ihello<ctrl+s>/hello<enter>"));
     let thread = review_file(&ctx)["threads"][0]["id"]

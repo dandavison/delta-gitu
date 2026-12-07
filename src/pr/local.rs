@@ -2141,8 +2141,8 @@ impl LocalBackend {
         })
     }
 
-    /// Run `command`, `send-message-command`, in the repository's root, with `{branch}` and
-    /// `{agent}` filled in, `DELTA_*` environment variables set, and `message` on stdin.
+    /// Run `command`, `send-message-command`, in the repository's root, with `DELTA_*` environment
+    /// variables set and `message` on stdin.
     fn run_send_message_command(
         &self,
         command: &str,
