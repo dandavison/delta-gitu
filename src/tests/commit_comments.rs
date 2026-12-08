@@ -768,3 +768,22 @@ fn show_view_line_comment_dispatches_with_delta_commit_and_quote() {
         "stdin markdown should quote the commented line:\n{captured}"
     );
 }
+
+/// Show view still supports diff-line comments when `show-args` uses a custom `--format` that
+/// omits the default `commit <oid>` header line.
+#[test]
+fn show_view_supports_line_comments_with_custom_show_format() {
+    let mut ctx = setup_clone!();
+    commit_file(&ctx.dir, "alpha.txt", "before\n", "add alpha");
+    commit_file(&ctx.dir, "alpha.txt", "after\n", "change alpha");
+    ctx.config().general.show_args = vec!["--format=%s".to_owned()];
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(&mut app, keys("ll/change alpha<enter><enter>"));
+    ctx.update(
+        &mut app,
+        keys("/after<enter>icomment with custom format<ctrl+s>"),
+    );
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("comment with custom format"), "{screen}");
+}
