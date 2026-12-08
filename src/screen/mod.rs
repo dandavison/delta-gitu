@@ -2054,6 +2054,30 @@ impl Screen {
         &self.items[self.cursor]
     }
 
+    /// The OID of the commit enclosing the cursor (from `diff.commit` on a `Delta`/`HunkLine`, or
+    /// the nearest preceding `ItemData::Commit`), if any. Used by `show`/`log -p` views to scope
+    /// diff-line and file comments to that commit.
+    pub(crate) fn enclosing_commit_oid(&self) -> Option<String> {
+        if let Some(item) = self.items.get(self.cursor) {
+            match &item.data {
+                ItemData::Delta { diff, .. } | ItemData::HunkLine { diff, .. } => {
+                    if let Some(oid) = &diff.commit {
+                        return Some(oid.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.items
+            .get(..=self.cursor)?
+            .iter()
+            .rev()
+            .find_map(|item| match &item.data {
+                ItemData::Commit { oid, .. } => Some(oid.clone()),
+                _ => None,
+            })
+    }
+
     /// Put the cursor on the first selectable item `predicate` holds for, unfolding the sections
     /// it is in, and scrolling only as far as keeps it in view, as a cursor moved by line does,
     /// rather than centering on it.

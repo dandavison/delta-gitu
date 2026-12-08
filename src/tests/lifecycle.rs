@@ -194,6 +194,7 @@ impl GitHub for User {
                 subject: if t.file { Subject::File } else { Subject::Line },
                 resolved: false,
                 deleted_on_github: false,
+                commit: None,
                 commit_subject: None,
                 comments: t
                     .comments

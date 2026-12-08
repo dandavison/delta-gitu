@@ -204,20 +204,17 @@ fn unattached_commit_thread_can_be_reattached_and_dismissed() {
     assert!(!screen.contains("unattached"), "{screen}");
 }
 
-/// In `git log -p`, pressing `i` on a diff line is refused, while pressing `i` on a commit row
-/// creates a commit thread.
+/// In `git log -p`, pressing `i` on a diff line creates a commit-scoped diff-line comment, and
+/// pressing `i` on a commit row creates a commit thread.
 #[test]
-fn log_p_refuses_diff_line_comments_and_allows_commit_comments() {
+fn log_p_allows_diff_line_and_commit_comments() {
     let mut ctx = setup_clone!();
     commit_file(&ctx.dir, "alpha.txt", "hello from commit\n", "add alpha");
 
     let mut app = ctx.init_app_as_pager_of(&["git", "log", "-p"]);
-    ctx.update(&mut app, keys("/hello from commit<enter>i"));
+    ctx.update(&mut app, keys("/hello from commit<enter>iline note<ctrl+s>"));
     let screen = super::pr::screen_text(&ctx);
-    assert!(
-        screen.contains("commit row") || screen.contains("R R"),
-        "expected refusal message on diff line in git log -p:\n{screen}"
-    );
+    assert!(screen.contains("line note"), "{screen}");
 
     ctx.update(&mut app, keys("gg/add alpha<enter>icommit note<ctrl+s>"));
     let screen = super::pr::screen_text(&ctx);
@@ -683,5 +680,91 @@ fn thread_navigation_moves_comment_by_comment_and_highlights_selected_comment() 
         "search inside reply body should select reply header: {:?} (unselectable={})",
         selected.data,
         selected.unselectable
+    );
+}
+
+/// Show view supports commenting on added lines, deleted lines, and file headers without creating
+/// a review, and keeps those commit-scoped comments out of working-tree views.
+#[test]
+fn show_view_supports_line_and_file_comments_isolated_from_workdir() {
+    let mut ctx = setup_clone!();
+    commit_file(&ctx.dir, "alpha.txt", "old line\n", "add alpha");
+    commit_file(&ctx.dir, "alpha.txt", "new line\n", "update alpha");
+    let mut app = init_app(&mut ctx);
+
+    // Open log view, select `update alpha`, and press enter to open show view.
+    ctx.update(&mut app, keys("ll/update alpha<enter><enter>"));
+
+    // Comment on the added line (`+new line`).
+    ctx.update(&mut app, keys("/new line<enter>icomment on new<ctrl+s>"));
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("comment on new"), "{screen}");
+
+    // Comment on the deleted line (`-old line`).
+    ctx.update(&mut app, keys("/old line<enter>icomment on old<ctrl+s>"));
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("comment on old"), "{screen}");
+
+    // Comment on the file header (`alpha.txt`).
+    ctx.update(&mut app, keys("/alpha.txt<enter>icomment on file<ctrl+s>"));
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("comment on file"), "{screen}");
+
+    // Refreshing show view keeps all three comments in place.
+    ctx.update(&mut app, keys("gr"));
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("comment on new"), "{screen}");
+    assert!(screen.contains("comment on old"), "{screen}");
+    assert!(screen.contains("comment on file"), "{screen}");
+
+    // Opening the working-tree file view must NOT show commit-scoped show-view comments.
+    ctx.update(&mut app, keys("/alpha.txt<enter>."));
+    let file_screen = super::pr::screen_text(&ctx);
+    assert!(
+        !file_screen.contains("comment on new")
+            && !file_screen.contains("comment on old")
+            && !file_screen.contains("comment on file"),
+        "commit-scoped show comments must not leak into working-tree file view:\n{file_screen}"
+    );
+}
+
+/// Messaging an agent from a show-view diff-line comment exports `DELTA_COMMIT` and quotes the
+/// commented line from that commit.
+#[test]
+fn show_view_line_comment_dispatches_with_delta_commit_and_quote() {
+    let mut ctx = setup_clone!();
+    commit_file(&ctx.dir, "alpha.txt", "before\n", "add alpha");
+    commit_file(&ctx.dir, "alpha.txt", "after\n", "change alpha");
+    let head_oid = git2::Repository::open(&ctx.dir)
+        .unwrap()
+        .head()
+        .unwrap()
+        .peel_to_commit()
+        .unwrap()
+        .id()
+        .to_string();
+    let out_file = ctx.dir.join(".dispatch-capture");
+    let cmd = format!(
+        "printf 'COMMIT=%s\\nTHREAD=%s\\n' \"$DELTA_COMMIT\" \"$DELTA_THREAD\" > {}; cat >> {}",
+        out_file.display(),
+        out_file.display()
+    );
+    ctx.config().general.send_message_command = Some(cmd);
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(&mut app, keys("ll/change alpha<enter><enter>"));
+    ctx.update(
+        &mut app,
+        keys("/after<enter>iwhy this?<ctrl+s>/why this<enter>@bot explain<enter>"),
+    );
+
+    let captured = std::fs::read_to_string(&out_file).expect("send-message-command should run");
+    assert!(
+        captured.contains(&format!("COMMIT={head_oid}")),
+        "DELTA_COMMIT should be the shown commit's OID:\n{captured}"
+    );
+    assert!(
+        captured.contains("after"),
+        "stdin markdown should quote the commented line:\n{captured}"
     );
 }

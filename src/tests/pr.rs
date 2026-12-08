@@ -554,6 +554,7 @@ pub(super) fn thread(
         subject: Subject::Line,
         resolved,
         deleted_on_github: false,
+        commit: None,
         commit_subject: None,
         comments: comments
             .iter()

@@ -63,6 +63,35 @@ pub(crate) trait ThreadsBackend {
             "Commit comments are only supported in workspace views".to_owned(),
         ))
     }
+    /// Add `body` as a new local-only comment anchored to a diff line of commit `oid`.
+    #[allow(clippy::too_many_arguments)]
+    fn comment_commit_line(
+        &self,
+        _repo: &git2::Repository,
+        _oid: &str,
+        _patch_id: &str,
+        _subject: &str,
+        _path: &str,
+        _line: (Side, u32),
+        _body: &str,
+    ) -> Res<String> {
+        Err(crate::error::Error::Threads(
+            "Commit diff comments are only supported in workspace views".to_owned(),
+        ))
+    }
+    /// Add `body` as a new local-only comment anchored to a file header in commit `oid`.
+    fn comment_commit_file(
+        &self,
+        _oid: &str,
+        _patch_id: &str,
+        _subject: &str,
+        _path: &str,
+        _body: &str,
+    ) -> Res<String> {
+        Err(crate::error::Error::Threads(
+            "Commit diff comments are only supported in workspace views".to_owned(),
+        ))
+    }
     /// Change what the comment `comment_id`, in the thread `thread_id`, says to `body`,
     /// returning what to tell the user.
     fn edit_comment(
@@ -149,7 +178,10 @@ pub(crate) struct Thread {
     pub resolved: bool,
     /// Whether the thread was on GitHub and has been deleted there, leaving only draft replies.
     pub deleted_on_github: bool,
-    /// For a `Subject::Commit` thread, the commit's first-line summary as last recorded.
+    /// For a commit-scoped thread (`Subject::Commit`, or a diff-line/file thread created in
+    /// `show`/`log -p`), the commit OID it belongs to.
+    pub commit: Option<String>,
+    /// For a commit-scoped thread, the commit's first-line summary as last recorded.
     pub commit_subject: Option<String>,
     pub comments: Vec<Comment>,
 }
@@ -264,6 +296,15 @@ pub(crate) enum EditorTarget {
     },
     Commit {
         oid: String,
+    },
+    CommitLine {
+        oid: String,
+        path: String,
+        line: (Side, u32),
+    },
+    CommitFile {
+        oid: String,
+        path: String,
     },
     Edit {
         thread_id: String,

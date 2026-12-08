@@ -1192,6 +1192,7 @@ impl LocalBackend {
                 deleted_on_github: thread.github.is_some()
                     && !thread.comments.is_empty()
                     && thread.comments.iter().all(|c| local(&c.review)),
+                commit: None,
                 commit_subject: None,
                 comments: thread
                     .comments

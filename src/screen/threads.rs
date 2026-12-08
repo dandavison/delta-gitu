@@ -140,7 +140,12 @@ pub(crate) fn with_threads(
     };
     let mut editor = pr.editor.borrow_mut();
     let editor_path = match editor.as_ref().map(|editor| &editor.target) {
-        Some(EditorTarget::Line { path, .. } | EditorTarget::File { path }) => Some(path.clone()),
+        Some(
+            EditorTarget::Line { path, .. }
+            | EditorTarget::File { path }
+            | EditorTarget::CommitLine { path, .. }
+            | EditorTarget::CommitFile { path, .. },
+        ) => Some(path.clone()),
         _ => None,
     };
     let paths: HashSet<&str> = threads
@@ -152,6 +157,8 @@ pub(crate) fn with_threads(
     // while the renderer draws them.
     let mut lines: HashMap<(String, Side, u32), usize> = HashMap::new();
     let mut files: HashMap<String, usize> = HashMap::new();
+    let mut commit_lines: HashMap<(String, String, Side, u32), usize> = HashMap::new();
+    let mut commit_files: HashMap<(String, String), usize> = HashMap::new();
     let mut walkthrough_anchors: HashMap<String, usize> = HashMap::new();
     let mut commit_anchors: HashMap<String, usize> = HashMap::new();
     let mut path_of: HashMap<(usize, usize), Option<String>> = HashMap::new();
@@ -166,11 +173,13 @@ pub(crate) fn with_threads(
     struct LineRow {
         depth: usize,
         keys: Vec<(String, Side, u32)>,
+        commit: Option<String>,
         hunk: (usize, usize, usize),
     }
     let mut last_line: Option<LineRow> = None;
     let mut last_walkthrough: Option<(String, usize)> = None;
     let mut last_commit: Option<(String, usize)> = None;
+    let mut current_commit: Option<String> = None;
     for (i, item) in items.iter().enumerate() {
         // Advance a walkthrough chapter/step anchor past its immediately following prose box rows
         // (unselectable rows nested under the header) so threads appear below the prose card.
@@ -201,7 +210,11 @@ pub(crate) fn with_threads(
             )
         {
             for key in &line.keys {
-                lines.insert(key.clone(), i);
+                if let Some(oid) = &line.commit {
+                    commit_lines.insert((oid.clone(), key.0.clone(), key.1, key.2), i);
+                } else {
+                    lines.insert(key.clone(), i);
+                }
             }
             hunk_of.insert(i, line.hunk);
             continue;
@@ -210,6 +223,7 @@ pub(crate) fn with_threads(
         if let ItemData::Commit { oid, .. } = &item.data {
             commit_anchors.entry(oid.clone()).or_insert(i);
             last_commit = Some((oid.clone(), item.depth + 1));
+            current_commit = Some(oid.clone());
             continue;
         }
         if let ItemData::Header(crate::item_data::SectionHeader::Walkthrough {
@@ -252,7 +266,13 @@ pub(crate) fn with_threads(
             ItemData::Delta { .. } => {
                 // Keep the first occurrence when a walkthrough splits one file across steps so
                 // file-level and outdated threads attach to the first span.
-                files.entry(path).or_insert(i);
+                if pr.commits_only {
+                    if let Some(oid) = diff.commit.as_ref().or(current_commit.as_ref()) {
+                        commit_files.entry((oid.clone(), path)).or_insert(i);
+                    }
+                } else {
+                    files.entry(path).or_insert(i);
+                }
             }
             ItemData::HunkLine {
                 hunk_i,
@@ -271,9 +291,17 @@ pub(crate) fn with_threads(
                     .entry(hunk)
                     .or_insert_with(|| numbered_lines(diff, *file_i, *hunk_i));
                 let mut keys = vec![];
+                let line_commit = pr
+                    .commits_only
+                    .then(|| diff.commit.clone().or_else(|| current_commit.clone()))
+                    .flatten();
                 for &line_i in line_indices {
                     for &(side, n) in numbered.get(line_i).into_iter().flatten() {
-                        lines.insert((path.clone(), side, n), i);
+                        if let Some(oid) = &line_commit {
+                            commit_lines.insert((oid.clone(), path.clone(), side, n), i);
+                        } else {
+                            lines.insert((path.clone(), side, n), i);
+                        }
                         keys.push((path.clone(), side, n));
                     }
                 }
@@ -281,6 +309,7 @@ pub(crate) fn with_threads(
                 last_line = Some(LineRow {
                     depth: item.depth,
                     keys,
+                    commit: line_commit,
                     hunk,
                 });
             }
@@ -294,15 +323,26 @@ pub(crate) fn with_threads(
     let mut unattached_commit_threads: Vec<&Thread> = Vec::new();
     let mut under: HashMap<usize, Vec<&Thread>> = HashMap::new();
     for thread in threads.iter() {
-        if pr.commits_only && thread.subject != pr::Subject::Commit {
+        if pr.commits_only {
+            if thread.subject == pr::Subject::Commit {
+                if let Some(&i) = commit_anchors.get(&thread.path) {
+                    under.entry(i).or_default().push(thread);
+                } else if pr.show_unattached_commits && pr.is_unattached_commit(&thread.id) {
+                    unattached_commit_threads.push(thread);
+                }
+            } else if let Some(oid) = &thread.commit {
+                let on_line = thread
+                    .line
+                    .and_then(|(side, n)| commit_lines.get(&(oid.clone(), thread.path.clone(), side, n)));
+                if let Some(&i) =
+                    on_line.or_else(|| commit_files.get(&(oid.clone(), thread.path.clone())))
+                {
+                    under.entry(i).or_default().push(thread);
+                }
+            }
             continue;
         }
-        if thread.subject == pr::Subject::Commit {
-            if let Some(&i) = commit_anchors.get(&thread.path) {
-                under.entry(i).or_default().push(thread);
-            } else if pr.show_unattached_commits && pr.is_unattached_commit(&thread.id) {
-                unattached_commit_threads.push(thread);
-            }
+        if thread.commit.is_some() || thread.subject == pr::Subject::Commit {
             continue;
         }
         if thread.subject == pr::Subject::Review {
@@ -345,6 +385,13 @@ pub(crate) fn with_threads(
             .get(&crate::threads::walkthrough_thread_path(chapter_id, *step))
             .map(|&i| (i, None)),
         Some(EditorTarget::Commit { oid }) => commit_anchors.get(oid).map(|&i| (i, None)),
+        Some(EditorTarget::CommitLine { oid, path, line }) => commit_lines
+            .get(&(oid.clone(), path.clone(), line.0, line.1))
+            .map(|&i| (i, Some(line.0)))
+            .or_else(|| commit_files.get(&(oid.clone(), path.clone())).map(|&i| (i, None))),
+        Some(EditorTarget::CommitFile { oid, path }) => commit_files
+            .get(&(oid.clone(), path.clone()))
+            .map(|&i| (i, None)),
         _ => None,
     };
 
@@ -607,7 +654,9 @@ pub(crate) fn with_threads(
                 | EditorTarget::Review
                 | EditorTarget::Walkthrough { .. }
                 | EditorTarget::PrBody { .. }
-                | EditorTarget::Commit { .. } => false,
+                | EditorTarget::Commit { .. }
+                | EditorTarget::CommitLine { .. }
+                | EditorTarget::CommitFile { .. } => false,
             });
             out.extend(thread_rows(
                 thread,
@@ -676,7 +725,9 @@ pub(crate) fn with_threads(
                 | EditorTarget::Review
                 | EditorTarget::Walkthrough { .. }
                 | EditorTarget::PrBody { .. }
-                | EditorTarget::Commit { .. } => false,
+                | EditorTarget::Commit { .. }
+                | EditorTarget::CommitLine { .. }
+                | EditorTarget::CommitFile { .. } => false,
             });
             out.extend(thread_rows(
                 thread,
@@ -724,7 +775,9 @@ pub(crate) fn with_threads(
                 | EditorTarget::Review
                 | EditorTarget::Walkthrough { .. }
                 | EditorTarget::PrBody { .. }
-                | EditorTarget::Commit { .. } => false,
+                | EditorTarget::Commit { .. }
+                | EditorTarget::CommitLine { .. }
+                | EditorTarget::CommitFile { .. } => false,
             });
             out.extend(thread_rows(
                 thread,
@@ -1769,12 +1822,22 @@ fn editor_body(
         EditorTarget::Line {
             line: (Side::New, n),
             ..
+        }
+        | EditorTarget::CommitLine {
+            line: (Side::New, n),
+            ..
         } => format!("New comment on line {n}"),
         EditorTarget::Line {
             line: (Side::Old, n),
             ..
+        }
+        | EditorTarget::CommitLine {
+            line: (Side::Old, n),
+            ..
         } => format!("New comment on removed line {n}"),
-        EditorTarget::File { .. } => "New comment on file".to_owned(),
+        EditorTarget::File { .. } | EditorTarget::CommitFile { .. } => {
+            "New comment on file".to_owned()
+        }
         EditorTarget::Review => "New comment on review".to_owned(),
         EditorTarget::Walkthrough { ref label, .. } => format!("New comment on {label}"),
         EditorTarget::PrBody { line: Some(n) } => {

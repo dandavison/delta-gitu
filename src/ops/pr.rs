@@ -2199,17 +2199,37 @@ impl OpTrait for WriteComment {
                 );
                 return Ok(());
             };
-            if pr.commits_only
-                && !matches!(
-                    target,
-                    EditorTarget::Commit { .. } | EditorTarget::Reply { .. }
-                )
-            {
-                app.display_error(
-                    "Log/show view only supports commit comments: press i on a commit row, or R R to review its diff",
-                );
-                return Ok(());
-            }
+            let target = if pr.commits_only {
+                match target {
+                    EditorTarget::Commit { .. } | EditorTarget::Reply { .. } => target,
+                    EditorTarget::Line { path, line } => {
+                        let Some(oid) = app.screen().enclosing_commit_oid() else {
+                            app.display_error(
+                                "Nothing to comment on here: press i on a commit, file, or diff line",
+                            );
+                            return Ok(());
+                        };
+                        EditorTarget::CommitLine { oid, path, line }
+                    }
+                    EditorTarget::File { path } => {
+                        let Some(oid) = app.screen().enclosing_commit_oid() else {
+                            app.display_error(
+                                "Nothing to comment on here: press i on a commit, file, or diff line",
+                            );
+                            return Ok(());
+                        };
+                        EditorTarget::CommitFile { oid, path }
+                    }
+                    _ => {
+                        app.display_error(
+                            "Nothing to comment on here: press i on a commit, file, or diff line",
+                        );
+                        return Ok(());
+                    }
+                }
+            } else {
+                target
+            };
             if pr.backend.as_workspace().is_some() {
                 if let Some(path) = &staged_path
                     && app
@@ -2620,6 +2640,20 @@ fn post_comment(app: &mut App, term: &mut Term, and_message: bool) -> Res<()> {
             pr.backend
                 .comment_commit(&full_oid, &patch_id, &subject, &body)?
         }
+        EditorTarget::CommitLine { oid, path, line } => {
+            let repo = app.state.repo()?;
+            let (full_oid, patch_id, subject) =
+                crate::threads::workspace::commit_metadata(&repo, oid)?;
+            pr.backend
+                .comment_commit_line(&repo, &full_oid, &patch_id, &subject, path, *line, &body)?
+        }
+        EditorTarget::CommitFile { oid, path } => {
+            let repo = app.state.repo()?;
+            let (full_oid, patch_id, subject) =
+                crate::threads::workspace::commit_metadata(&repo, oid)?;
+            pr.backend
+                .comment_commit_file(&full_oid, &patch_id, &subject, path, &body)?
+        }
         EditorTarget::Edit {
             thread_id,
             comment_id,
@@ -2712,6 +2746,30 @@ fn post_comment(app: &mut App, term: &mut Term, and_message: bool) -> Res<()> {
                 .find(|t| {
                     t.subject == pr::Subject::Commit
                         && t.path == *oid
+                        && t.comments.last().is_some_and(|c| c.body == body)
+                })
+                .map(|t| t.id.clone()),
+            EditorTarget::CommitLine { oid, path, line } => pr
+                .threads
+                .borrow()
+                .iter()
+                .rev()
+                .find(|t| {
+                    t.commit.as_deref() == Some(oid.as_str())
+                        && t.path == *path
+                        && t.line == Some(*line)
+                        && t.comments.last().is_some_and(|c| c.body == body)
+                })
+                .map(|t| t.id.clone()),
+            EditorTarget::CommitFile { oid, path } => pr
+                .threads
+                .borrow()
+                .iter()
+                .rev()
+                .find(|t| {
+                    t.commit.as_deref() == Some(oid.as_str())
+                        && t.path == *path
+                        && t.subject == pr::Subject::File
                         && t.comments.last().is_some_and(|c| c.body == body)
                 })
                 .map(|t| t.id.clone()),

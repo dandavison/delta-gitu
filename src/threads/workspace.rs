@@ -320,6 +320,74 @@ impl WorkspaceThreads {
         Ok(ADDED_LOCAL.to_owned())
     }
 
+    /// Add a new commit-scoped diff-line thread on `(path, side, line)` of commit `oid`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_commit_line_comment(
+        &self,
+        repo: &Repository,
+        oid: &str,
+        patch_id: &str,
+        subject: &str,
+        path: &str,
+        side: Side,
+        line: u32,
+        body: &str,
+    ) -> Res<String> {
+        let lines = commit_file_lines(repo, oid, side, path);
+        let mut anchor = build_anchor(&lines, path, side, line, oid.to_owned());
+        anchor.commit_anchor = Some(CommitAnchor {
+            oid: oid.to_owned(),
+            patch_id: patch_id.to_owned(),
+            subject: subject.to_owned(),
+        });
+        let thread = StoredThread {
+            id: new_id(),
+            anchor,
+            subject: Subject::Line,
+            resolved: false,
+            github: None,
+            comments: vec![self.new_comment(body, false)],
+        };
+        self.update_file(|file| file.threads.push(thread))?;
+        Ok(ADDED_LOCAL.to_owned())
+    }
+
+    /// Add a new commit-scoped file-level thread on `path` in commit `oid`.
+    pub fn add_commit_file_comment(
+        &self,
+        oid: &str,
+        patch_id: &str,
+        subject: &str,
+        path: &str,
+        body: &str,
+    ) -> Res<String> {
+        let anchor = Anchor {
+            path: path.to_owned(),
+            side: Side::New,
+            line: 0,
+            start_line: None,
+            commit: oid.to_owned(),
+            text: vec![],
+            before: vec![],
+            after: vec![],
+            commit_anchor: Some(CommitAnchor {
+                oid: oid.to_owned(),
+                patch_id: patch_id.to_owned(),
+                subject: subject.to_owned(),
+            }),
+        };
+        let thread = StoredThread {
+            id: new_id(),
+            anchor,
+            subject: Subject::File,
+            resolved: false,
+            github: None,
+            comments: vec![self.new_comment(body, false)],
+        };
+        self.update_file(|file| file.threads.push(thread))?;
+        Ok(ADDED_LOCAL.to_owned())
+    }
+
     /// Delete an entire thread (including any replies), used to dismiss unattached commit threads.
     pub fn delete_thread(&self, thread_id: &str) -> Res<()> {
         let mut found = false;
@@ -677,19 +745,13 @@ impl WorkspaceThreads {
                         "Couldn't send the message: no thread {tid}"
                     )));
                 };
-                if t.subject == Subject::Commit {
-                    t.anchor
-                        .commit_anchor
-                        .as_ref()
-                        .map(|c| c.oid.as_str())
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| {
-                            (!t.anchor.commit.is_empty()).then_some(t.anchor.commit.as_str())
-                        })
-                        .map(str::to_owned)
-                } else {
-                    None
-                }
+                t.anchor
+                    .commit_anchor
+                    .as_ref()
+                    .map(|c| c.oid.as_str())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| (!t.anchor.commit.is_empty()).then_some(t.anchor.commit.as_str()))
+                    .map(str::to_owned)
             }
             None => None,
         };
@@ -926,19 +988,42 @@ impl WorkspaceThreads {
                         ))
                     })?
                     .anchor;
-                let quote = if matches!(thread.subject, Subject::Review | Subject::Commit) {
-                    super::store::Quote {
-                        before: vec![],
-                        text: vec![],
-                        after: vec![],
+                let (quote, old_side) = if thread.commit.is_some() {
+                    if thread.subject == Subject::Line {
+                        (
+                            super::store::Quote {
+                                before: anchor.before.clone(),
+                                text: anchor.text.clone(),
+                                after: anchor.after.clone(),
+                            },
+                            anchor.side == Side::Old,
+                        )
+                    } else {
+                        (
+                            super::store::Quote {
+                                before: vec![],
+                                text: vec![],
+                                after: vec![],
+                            },
+                            false,
+                        )
                     }
+                } else if matches!(thread.subject, Subject::Review | Subject::Commit) {
+                    (
+                        super::store::Quote {
+                            before: vec![],
+                            text: vec![],
+                            after: vec![],
+                        },
+                        false,
+                    )
                 } else {
                     let lines = self.file_lines(&thread.path)?;
-                    quote_from_lines(thread, anchor, &lines)
+                    (quote_from_lines(thread, anchor, &lines), false)
                 };
                 Ok(MarkdownThread {
                     thread,
-                    old_side: false,
+                    old_side,
                     recorded_line: Some(anchor.line),
                     quote,
                 })
@@ -1059,28 +1144,34 @@ impl ThreadsBackend for WorkspaceThreads {
         let mut threads = Vec::with_capacity(file.threads.len());
         for thread in file.threads {
             let anchor = &thread.anchor;
-            let located = if matches!(
-                thread.subject,
-                Subject::File
-                    | Subject::Review
-                    | Subject::Walkthrough
-                    | Subject::PrBody
-                    | Subject::Commit
-            ) || anchor.text.is_empty()
-            {
-                None
+            let (line, anchor_changed, start_line, commit) = if !anchor.commit.is_empty() {
+                let line = (thread.subject == Subject::Line).then_some((anchor.side, anchor.line));
+                (line, false, anchor.start_line, Some(anchor.commit.clone()))
             } else {
-                if !files.contains_key(&anchor.path) {
-                    files.insert(anchor.path.clone(), self.file_lines(&anchor.path)?);
-                }
-                locate(anchor, &files[&anchor.path])
+                let located = if matches!(
+                    thread.subject,
+                    Subject::File
+                        | Subject::Review
+                        | Subject::Walkthrough
+                        | Subject::PrBody
+                        | Subject::Commit
+                ) || anchor.text.is_empty()
+                {
+                    None
+                } else {
+                    if !files.contains_key(&anchor.path) {
+                        files.insert(anchor.path.clone(), self.file_lines(&anchor.path)?);
+                    }
+                    locate(anchor, &files[&anchor.path])
+                };
+                let line = located.map(|l| (Side::New, l.line));
+                let anchor_changed = located.is_some_and(|l| !l.exact);
+                let start_line = anchor
+                    .start_line
+                    .zip(line)
+                    .map(|(start, (_, end))| end.saturating_sub(anchor.line.saturating_sub(start)));
+                (line, anchor_changed, start_line, None)
             };
-            let line = located.map(|l| (Side::New, l.line));
-            let anchor_changed = located.is_some_and(|l| !l.exact);
-            let start_line = anchor
-                .start_line
-                .zip(line)
-                .map(|(start, (_, end))| end.saturating_sub(anchor.line.saturating_sub(start)));
             let comments = thread
                 .comments
                 .into_iter()
@@ -1116,6 +1207,7 @@ impl ThreadsBackend for WorkspaceThreads {
                 subject: thread.subject,
                 resolved: thread.resolved,
                 deleted_on_github: false,
+                commit,
                 commit_subject,
                 comments,
             });
@@ -1148,6 +1240,30 @@ impl ThreadsBackend for WorkspaceThreads {
 
     fn comment_commit(&self, oid: &str, patch_id: &str, subject: &str, body: &str) -> Res<String> {
         self.add_commit_comment(oid, patch_id, subject, body)
+    }
+
+    fn comment_commit_line(
+        &self,
+        repo: &git2::Repository,
+        oid: &str,
+        patch_id: &str,
+        subject: &str,
+        path: &str,
+        line: (Side, u32),
+        body: &str,
+    ) -> Res<String> {
+        self.add_commit_line_comment(repo, oid, patch_id, subject, path, line.0, line.1, body)
+    }
+
+    fn comment_commit_file(
+        &self,
+        oid: &str,
+        patch_id: &str,
+        subject: &str,
+        path: &str,
+        body: &str,
+    ) -> Res<String> {
+        self.add_commit_file_comment(oid, patch_id, subject, path, body)
     }
 
     fn edit_comment(
@@ -1244,4 +1360,31 @@ pub(crate) fn commit_metadata(repo: &Repository, rev: &str) -> Res<(String, Stri
         .remove(&oid)
         .unwrap_or_default();
     Ok((oid, patch_id, subject))
+}
+
+/// Lines of `path` in `oid`'s tree (`Side::New`) or its first parent's tree (`Side::Old`).
+fn commit_file_lines(repo: &Repository, oid: &str, side: Side, path: &str) -> Vec<String> {
+    let Ok(oid) = git2::Oid::from_str(oid) else {
+        return vec![];
+    };
+    let Ok(commit) = repo.find_commit(oid) else {
+        return vec![];
+    };
+    let tree = match side {
+        Side::New => commit.tree().ok(),
+        Side::Old => commit.parent(0).ok().and_then(|p| p.tree().ok()),
+    };
+    let Some(tree) = tree else {
+        return vec![];
+    };
+    let Ok(entry) = tree.get_path(Path::new(path)) else {
+        return vec![];
+    };
+    let Ok(blob) = repo.find_blob(entry.id()) else {
+        return vec![];
+    };
+    String::from_utf8_lossy(blob.content())
+        .lines()
+        .map(str::to_owned)
+        .collect()
 }
