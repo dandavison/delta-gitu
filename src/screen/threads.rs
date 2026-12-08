@@ -164,8 +164,9 @@ pub(crate) fn with_threads(
     let mut path_of: HashMap<(usize, usize), Option<String>> = HashMap::new();
     let mut unstaged_paths: HashSet<String> = HashSet::new();
     let mut hunk_lines: HashMap<(usize, usize, usize), NumberedLines> = HashMap::new();
-    // The hunk, by diff pointer, file and hunk index, of each row a thread can go under.
-    let mut hunk_of: HashMap<usize, (usize, usize, usize)> = HashMap::new();
+    // The hunk (by diff pointer, file and hunk index) and line depth of each line row (including
+    // wrapped continuation rows) a thread can go under.
+    let mut hunk_of: HashMap<usize, ((usize, usize, usize), usize)> = HashMap::new();
     // Where the right column starts in each hunk the renderer draws side by side: the first column
     // past 0 that a record of one of its rows starts at. A hunk with none is drawn unified.
     let mut split: HashMap<(usize, usize, usize), usize> = HashMap::new();
@@ -216,7 +217,7 @@ pub(crate) fn with_threads(
                     lines.insert(key.clone(), i);
                 }
             }
-            hunk_of.insert(i, line.hunk);
+            hunk_of.insert(i, (line.hunk, line.depth));
             continue;
         }
         last_line = None;
@@ -305,7 +306,7 @@ pub(crate) fn with_threads(
                         keys.push((path.clone(), side, n));
                     }
                 }
-                hunk_of.insert(i, hunk);
+                hunk_of.insert(i, (hunk, item.depth));
                 last_line = Some(LineRow {
                     depth: item.depth,
                     keys,
@@ -406,7 +407,7 @@ pub(crate) fn with_threads(
             }
             _ => hunk_of
                 .get(&idx)
-                .map(|&(diff_ptr, file_i, _)| (diff_ptr, file_i)),
+                .map(|&((diff_ptr, file_i, _), _)| (diff_ptr, file_i)),
         };
         if let Some(key) = key {
             let n: usize = placed
@@ -751,17 +752,21 @@ pub(crate) fn with_threads(
     }
     for (i, item) in items.into_iter().enumerate() {
         let threads = under.remove(&i).unwrap_or_default();
-        let split = hunk_of.get(&i).and_then(|hunk| split.get(hunk)).copied();
-        // Under a file's header or commit row a thread is a level down; under a line, beside it.
-        let depth = match item.data {
-            ItemData::Delta { .. }
-            | ItemData::Commit { .. }
-            | ItemData::Header(crate::item_data::SectionHeader::Walkthrough { .. }) => {
-                item.depth + 1
-            }
-            _ => item.depth,
+        let line_hunk = hunk_of.get(&i);
+        let split = line_hunk.and_then(|(hunk, _)| split.get(hunk)).copied();
+        // Under a file's header or commit row a thread is a level down; under a line (including
+        // its wrapped continuation rows), beside the line.
+        let depth = match (line_hunk, &item.data) {
+            (Some(&(_, line_depth)), _) => line_depth,
+            (
+                None,
+                ItemData::Delta { .. }
+                | ItemData::Commit { .. }
+                | ItemData::Header(crate::item_data::SectionHeader::Walkthrough { .. }),
+            ) => item.depth + 1,
+            (None, _) => item.depth,
         };
-        let on_line = matches!(item.data, ItemData::HunkLine { .. });
+        let on_line = line_hunk.is_some();
         out.push(item);
         for thread in threads {
             let side = thread.line.filter(|_| on_line).map(|(side, _)| side);
