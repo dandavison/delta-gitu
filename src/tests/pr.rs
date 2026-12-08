@@ -1231,6 +1231,27 @@ fn a_thread_goes_after_every_row_of_a_wrapped_line() {
     assert!(row("ew") < row("Why?"), "{screen}");
 }
 
+/// A thread on a wrapped line in side-by-side stays in its side's panel, without a `(line N)` note.
+#[test]
+fn side_by_side_draws_a_wrapped_line_thread_in_its_panel() {
+    let mut ctx = setup_clone!();
+    ctx.config().general.diff_renderer.command = super::pager::layout_renderer("always", 2);
+    let github = setup(&ctx);
+    *github.threads.borrow_mut() = vec![thread(
+        "t1",
+        Some((Side::New, 2)),
+        false,
+        &[("alice", "Why?")],
+    )];
+    let mut app = init_app(&mut ctx, &github);
+
+    ctx.update(&mut app, keys("RR"));
+
+    let header = line_with(&ctx, ALICE);
+    assert_eq!(bar_column(&ctx, ALICE), RIGHT_PANEL + 2, "{header}");
+    assert!(!header.contains("line 2"), "{header}");
+}
+
 /// A comment longer than the room for it wraps, each row after the first
 /// under the bar, and in side-by-side within its panel.
 #[test]

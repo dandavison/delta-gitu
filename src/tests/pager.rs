@@ -1061,7 +1061,16 @@ pub(super) fn layout_renderer(side_by_side: &str, wrap: usize) -> Vec<String> {
         function rec(type,new,old){return osc ";" type ";" new ";" old ";" file st}
         function pad(s,w){if(length(s)>=w)return substr(s,1,w);return s sprintf("%" (w-length(s)) "s","")}
         function unified(r,s){if(wrap==0){printf "%s%s\n",r,s;return}while(length(s)>wrap){printf "%s%s\n",r,substr(s,1,wrap);s=substr(s,wrap+1)}printf "%s%s\n",r,s}
-        function flush(i,k,nd,na,sbs,hasA,hasD,left,right){
+        function sbs_pair(lr,ls,rr,rs,la,ra){
+          if(wrap==0){printf "%s%s%s%s\n",lr,pad(ls,half),rr,rs;return}
+          do{
+            la=length(ls)>0?lr pad(substr(ls,1,wrap),half):pad("",half)
+            ra=length(rs)>0?rr substr(rs,1,wrap):""
+            printf "%s%s\n",la,ra
+            ls=substr(ls,wrap+1);rs=substr(rs,wrap+1)
+          }while(length(ls)>0||length(rs)>0)
+        }
+        function flush(i,k,nd,na,sbs,hasA,hasD){
           if(n==0)return
           hasA=0;hasD=0
           for(i=1;i<=n;i++){if(t[i]=="a")hasA=1;if(t[i]=="d")hasD=1}
@@ -1069,13 +1078,11 @@ pub(super) fn layout_renderer(side_by_side: &str, wrap: usize) -> Vec<String> {
           if(!sbs){for(i=1;i<=n;i++)unified(rec(t[i],nl[i],ol[i]),x[i]);n=0;return}
           i=1
           while(i<=n){
-            if(t[i]=="c"){printf "%s%s%s%s\n",rec("c",nl[i],""),pad(x[i],half),rec("c",nl[i],""),x[i];i++;continue}
+            if(t[i]=="c"){sbs_pair(rec("c",nl[i],""),x[i],rec("c",nl[i],""),x[i]);i++;continue}
             nd=0;while(i+nd<=n&&t[i+nd]=="d")nd++
             na=0;while(i+nd+na<=n&&t[i+nd+na]=="a")na++
             for(k=0;k<(nd>na?nd:na);k++){
-              left=k<nd?rec("d",nl[i+k],ol[i+k]) pad(x[i+k],half):pad("",half)
-              right=k<na?rec("a",nl[i+nd+k],"") x[i+nd+k]:""
-              printf "%s%s\n",left,right
+              sbs_pair(k<nd?rec("d",nl[i+k],ol[i+k]):"",k<nd?x[i+k]:"",k<na?rec("a",nl[i+nd+k],""):"",k<na?x[i+nd+k]:"")
             }
             i+=nd+na
           }
