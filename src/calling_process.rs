@@ -181,6 +181,41 @@ impl GitCommand {
         self.subcommand() == "log"
     }
 
+    /// For `git show [flags] [rev]`, the resolved 40-char commit OID of the target revision
+    /// (defaulting to `HEAD`). Used when a custom `--pretty`/`--format` omits `commit <oid>`.
+    pub(crate) fn show_commit(&self, repo: &git2::Repository) -> Option<String> {
+        if self.subcommand() != "show" {
+            return None;
+        }
+        let mut rev = None;
+        let mut skip_next = false;
+        for arg in self.arguments() {
+            if skip_next {
+                skip_next = false;
+                continue;
+            }
+            if arg == "--" {
+                break;
+            }
+            if arg.starts_with('-') {
+                if matches!(
+                    arg,
+                    "-U" | "--unified" | "--format" | "--pretty" | "-C" | "-M" | "-S" | "-G"
+                ) {
+                    skip_next = true;
+                }
+                continue;
+            }
+            rev = Some(arg);
+            break;
+        }
+        let rev = rev.unwrap_or("HEAD");
+        repo.revparse_single(rev)
+            .and_then(|obj| obj.peel_to_commit())
+            .ok()
+            .map(|c| c.id().to_string())
+    }
+
     /// The diffstat the command asks for. git takes `-U` as asking for the
     /// patch too; here it is the context of the patches a stat's files unfold
     /// to, which is how gitu writes the context it is asked for into the

@@ -451,6 +451,7 @@ impl Source {
                 let shape = Shape::Diff {
                     diff_type: git.diff_type(),
                     named_commit: true,
+                    show_commit: git.show_commit(repo),
                     stat,
                     truncated: false,
                     whole_file: false,
@@ -461,6 +462,7 @@ impl Source {
                 let shape = Shape::Diff {
                     diff_type: DiffType::TreeToTree,
                     named_commit: false,
+                    show_commit: None,
                     stat: Stat::No,
                     truncated: *truncated,
                     whole_file: false,
@@ -474,6 +476,7 @@ impl Source {
                 let shape = Shape::Diff {
                     diff_type: DiffType::TreeToTree,
                     named_commit: false,
+                    show_commit: None,
                     stat: Stat::No,
                     truncated: false,
                     whole_file: true,
@@ -576,6 +579,9 @@ enum Shape {
         /// Whether its first line names the commit it is of, as `git show`'s
         /// does.
         named_commit: bool,
+        /// Resolved commit OID for `git show` when a custom `--pretty`/`--format` omits the
+        /// default `commit <oid>` header line.
+        show_commit: Option<String>,
         /// The diffstat the command asks for.
         stat: Stat,
         /// Whether the input it came from was already cut short.
@@ -612,6 +618,7 @@ fn built(
         let diff_shape = Shape::Diff {
             diff_type: DiffType::TreeToTree,
             named_commit: false,
+            show_commit: None,
             stat: Stat::No,
             truncated: false,
             whole_file: false,
@@ -640,6 +647,7 @@ fn built(
         Shape::Diff {
             diff_type,
             named_commit,
+            show_commit,
             stat,
             truncated,
             whole_file,
@@ -699,7 +707,9 @@ fn built(
                 let diff = Rc::new(Diff {
                     file_diffs,
                     diff_type: diff_type.clone(),
-                    commit: named_commit.then(|| commit_named_by(&text)).flatten(),
+                    commit: named_commit
+                        .then(|| commit_named_by(&text).or_else(|| show_commit.clone()))
+                        .flatten(),
                     display: (!snapshot.stands_for.is_empty()).then(|| Display {
                         text: String::new(),
                         stands_for: snapshot.stands_for,
