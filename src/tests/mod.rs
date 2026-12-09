@@ -23,6 +23,7 @@ mod branch;
 mod busy;
 mod cherry_pick;
 mod command;
+mod comment_keys;
 mod commit;
 mod commit_comments;
 mod delta_config;
