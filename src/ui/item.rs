@@ -41,7 +41,8 @@ pub(crate) fn layout_item<'a>(
         ItemData::PrSummary
         | ItemData::PrBodyHeader
         | ItemData::PrBodyLine { .. }
-        | ItemData::AgentListener { .. } => {}
+        | ItemData::AgentListener { .. }
+        | ItemData::MarkdownBody => {}
         ItemData::AllUnstaged(count) => {
             layout_span(
                 layout,

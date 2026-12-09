@@ -669,7 +669,7 @@ pub(crate) fn rendered_file_hunk_items(
                         line_range,
                         line_indices,
                         record_columns: line.record_columns.clone(),
-                        heading: false,
+                        heading: None,
                     },
                     rendered: Some(Rc::new(rendered_spans(line))),
                     ..Default::default()
@@ -921,7 +921,7 @@ fn rendered_diff_items_with_markdown(
                         line_range,
                         line_indices,
                         record_columns: line.record_columns.clone(),
-                        heading: false,
+                        heading: None,
                     },
                     rendered: Some(Rc::new(rendered_spans(line))),
                     ..Default::default()
@@ -1019,7 +1019,7 @@ fn rendered_diff_items_with_markdown(
                     line_range,
                     line_indices,
                     record_columns: line.record_columns.clone(),
-                    heading: false,
+                    heading: None,
                 },
                 rendered: Some(Rc::new(rendered_spans(line))),
                 ..Default::default()
@@ -1163,8 +1163,10 @@ fn split_at_name(
 }
 
 /// Nest the rows of a markdown file shown whole (as the one hunk of `diff`) under its headings, so
-/// that each heading folds the rows up to the next heading of its level or higher. Only ATX
-/// headings (`# …`) count; setext headings (text underlined with `===` or `---`) do not fold.
+/// that each heading folds the rows up to the next heading of its level or higher. Below each
+/// heading is a [`ItemData::MarkdownBody`] holding the rows up to its first subheading, which are
+/// two levels deeper than the heading, its subheadings being one. Only ATX headings (`# …`)
+/// count; setext headings (text underlined with `===` or `---`) do not fold.
 pub(crate) fn nest_under_markdown_headings(items: Vec<Item>, diff: &Diff) -> Vec<Item> {
     if diff.file_diffs.first().is_none_or(|f| f.hunks.is_empty()) {
         return items;
@@ -1173,29 +1175,38 @@ pub(crate) fn nest_under_markdown_headings(items: Vec<Item>, diff: &Diff) -> Vec
     let path = crate::pr::file_path(diff, 0);
     let mut seen: HashMap<&str, usize> = HashMap::new();
     let mut open: Vec<usize> = vec![];
-    items
-        .into_iter()
-        .map(|mut item| {
-            if let ItemData::HunkLine {
-                line_i, heading, ..
-            } = &mut item.data
-                && let Some((level, text)) = levels.get(*line_i).copied().flatten()
-            {
-                while open.last().is_some_and(|&open| open >= level) {
-                    open.pop();
-                }
-                *heading = true;
-                item.depth += open.len();
-                let earlier = seen.entry(text).or_default();
-                item.id = hash(("markdown heading", &path, text, *earlier));
-                *earlier += 1;
-                open.push(level);
-            } else {
-                item.depth += open.len();
+    let mut nested = Vec::with_capacity(items.len());
+    for mut item in items {
+        if let ItemData::HunkLine {
+            line_i, heading, ..
+        } = &mut item.data
+            && let Some((level, text)) = levels.get(*line_i).copied().flatten()
+        {
+            while open.last().is_some_and(|&open| open >= level) {
+                open.pop();
             }
-            item
-        })
-        .collect()
+            *heading = Some(open.len());
+            item.depth += open.len();
+            let earlier = seen.entry(text).or_default();
+            item.id = hash(("markdown heading", &path, text, *earlier));
+            *earlier += 1;
+            open.push(level);
+            let body = Item {
+                id: hash(("markdown body", item.id)),
+                depth: item.depth + 1,
+                unselectable: true,
+                data: ItemData::MarkdownBody,
+                ..Default::default()
+            };
+            nested.push(item);
+            nested.push(body);
+        } else {
+            // A heading's body is a level below its subheadings.
+            item.depth += open.len() + usize::from(!open.is_empty());
+            nested.push(item);
+        }
+    }
+    nested
 }
 
 /// The level and text of each of `lines` that is an ATX heading outside a fenced code block.

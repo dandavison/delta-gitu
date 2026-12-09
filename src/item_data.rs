@@ -43,10 +43,13 @@ pub(crate) enum ItemData {
         /// The columns the renderer starts the row's lines at, as its OSC 1717 records say: a
         /// side-by-side row's right column starts at one past 0.
         record_columns: Vec<usize>,
-        /// Whether the line is a heading of a markdown file shown whole, which folds the rows of
-        /// its section.
-        heading: bool,
+        /// For a heading of a markdown file shown whole, how many headings it is under. It folds
+        /// the rows of its section.
+        heading: Option<usize>,
     },
+    /// The text under a markdown heading, before its first subheading, which folds apart from
+    /// the subheadings, as org-mode folds an entry's body. It has no row of its own.
+    MarkdownBody,
     Stash {
         message: String,
         stash_ref: String,
@@ -137,7 +140,7 @@ impl ItemData {
             ItemData::Untracked(_) | ItemData::Delta { .. } => "File",
             ItemData::Hunk { .. } => "Hunk",
             ItemData::Stash { .. } => "Stash",
-            ItemData::Header(_) => "Section",
+            ItemData::Header(_) | ItemData::MarkdownBody => "Section",
             ItemData::PrSummary => "Review",
             ItemData::PrBodyHeader => "PR description",
             ItemData::AgentListener { .. } => "Agent",
@@ -167,7 +170,8 @@ impl ItemData {
                 | ItemData::Commit { .. }
                 | ItemData::RebaseTodo { .. }
                 | ItemData::ReviewThread { .. }
-                | ItemData::HunkLine { heading: true, .. }
+                | ItemData::HunkLine { heading: Some(_), .. }
+                | ItemData::MarkdownBody
         )
     }
 

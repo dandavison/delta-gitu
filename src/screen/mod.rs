@@ -201,6 +201,17 @@ pub(crate) fn streamed_items(
     })
 }
 
+/// Whether `item` is a heading of a markdown file shown whole.
+fn is_markdown_heading(item: &Item) -> bool {
+    matches!(
+        item.data,
+        ItemData::HunkLine {
+            heading: Some(_),
+            ..
+        }
+    )
+}
+
 /// How many of `items` are shown while each is folded as it starts, taking
 /// each to be one row.
 fn shown_rows(items: &[Item]) -> usize {
@@ -755,20 +766,19 @@ impl Screen {
     /// then open all of it. Only the level folded is folded, and everything
     /// within it is opened, so that opening one shows what is inside it rather
     /// than another folded thing. A cursor inside what was folded away goes to
-    /// the heading that folded it. The status view's headings are its files, and a markdown
-    /// file's view's are its markdown headings.
+    /// the heading that folded it. The status view's headings are its files. A markdown file's
+    /// view folds as org-mode does instead (see `cycle_markdown_outline`).
     pub(crate) fn toggle_all_sections(&mut self) {
         self.anchor = None;
 
-        fn markdown_heading(item: &Item) -> bool {
-            matches!(item.data, ItemData::HunkLine { heading: true, .. })
+        if self.items.iter().any(is_markdown_heading) {
+            self.cycle_markdown_outline();
+            return;
         }
-        let markdown = self.items.iter().any(markdown_heading);
         let sections = || {
             self.items.iter().filter(|item| {
                 item.data.is_section()
                     && (!self.is_status || matches!(item.data, ItemData::Delta { .. }))
-                    && (!markdown || markdown_heading(item))
             })
         };
         let Some(outermost) = sections().map(|item| item.depth).min() else {
@@ -847,10 +857,158 @@ impl Screen {
         self.update_cursor();
     }
 
+    /// Step a markdown file's view through org-mode's views of it: its outermost headings folded
+    /// (OVERVIEW); every heading, with the text under it folded (CONTENTS); and all of it (SHOW
+    /// ALL). A view that is none of them goes to OVERVIEW.
+    fn cycle_markdown_outline(&mut self) {
+        let headings: Vec<usize> = (0..self.items.len())
+            .filter(|&i| is_markdown_heading(&self.items[i]))
+            .collect();
+        let outermost: Vec<ItemId> = headings
+            .iter()
+            .filter(|&&i| {
+                matches!(
+                    self.items[i].data,
+                    ItemData::HunkLine {
+                        heading: Some(0),
+                        ..
+                    }
+                )
+            })
+            .map(|&i| self.items[i].id)
+            .collect();
+        let bodies: Vec<ItemId> = headings.iter().map(|&i| self.items[i + 1].id).collect();
+        let all = |ids: &[ItemId]| ids.iter().all(|id| self.collapsed.contains(id));
+        let overview = all(&outermost);
+        let contents = all(&bodies)
+            && headings
+                .iter()
+                .all(|&i| !self.collapsed.contains(&self.items[i].id));
+        let fold = if overview {
+            bodies
+        } else if contents {
+            vec![]
+        } else {
+            outermost
+        };
+        self.collapsed.clear();
+        self.collapsed.extend(fold);
+        self.unfolded.clear();
+        if let Some(hidden_by) = self.hidden_by(self.cursor, 0) {
+            self.cursor = self.heading_of(hidden_by);
+        }
+        self.invalidate();
+        self.update_cursor();
+    }
+
+    /// The heading whose row stands for `item_i`: a markdown heading's body has no row, and is
+    /// shown by its heading's.
+    fn heading_of(&self, item_i: usize) -> usize {
+        if matches!(self.items[item_i].data, ItemData::MarkdownBody) {
+            item_i - 1
+        } else {
+            item_i
+        }
+    }
+
+    /// Step the markdown heading at `heading_i` through org-mode's states of a heading: folded;
+    /// its subheadings shown folded, without its own text (CHILDREN, skipped for a heading with
+    /// no subheadings); and all of it shown (SUBTREE).
+    fn cycle_markdown_heading(&mut self, heading_i: usize) {
+        let heading = self.items[heading_i].id;
+        let body = self.items[heading_i + 1].id;
+        let subtree = self.subtree(heading_i);
+        let children: Vec<ItemId> = subtree
+            .clone()
+            .filter(|&i| {
+                is_markdown_heading(&self.items[i])
+                    && self.items[i].depth == self.items[heading_i].depth + 1
+            })
+            .map(|i| self.items[i].id)
+            .collect();
+        if self.collapsed.contains(&heading) {
+            self.collapsed.remove(&heading);
+            self.unfolded.insert(heading);
+            if children.is_empty() {
+                self.collapsed.remove(&body);
+            } else {
+                self.collapsed.insert(body);
+                self.collapsed.extend(children);
+            }
+        } else if self.collapsed.contains(&body) {
+            self.show_markdown_subtree(heading_i);
+            self.unfolded.insert(heading);
+        } else {
+            self.collapsed.insert(heading);
+            self.unfolded.remove(&heading);
+        }
+        self.invalidate();
+    }
+
+    /// Unfold the markdown heading at `heading_i` and everything under it.
+    fn show_markdown_subtree(&mut self, heading_i: usize) {
+        let ids: Vec<ItemId> = iter::once(heading_i)
+            .chain(self.subtree(heading_i))
+            .map(|i| self.items[i].id)
+            .collect();
+        for id in ids {
+            self.collapsed.remove(&id);
+        }
+    }
+
+    /// The items under the item at `item_i`.
+    fn subtree(&self, item_i: usize) -> std::ops::Range<usize> {
+        let depth = self.items[item_i].depth;
+        let end = self.items[item_i + 1..]
+            .iter()
+            .position(|item| item.depth <= depth)
+            .map_or(self.items.len(), |n| item_i + 1 + n);
+        item_i + 1..end
+    }
+
+    /// Whether the item hides something it holds, as a folded section, or a markdown heading
+    /// whose text is folded.
+    pub(crate) fn is_folded(&self, item_i: usize) -> bool {
+        let item = &self.items[item_i];
+        let holds = |i: usize| {
+            self.items
+                .get(i + 1)
+                .is_some_and(|next| next.depth > self.items[i].depth)
+        };
+        (self.is_collapsed(item) && holds(item_i))
+            || (is_markdown_heading(item)
+                && self.collapsed.contains(&self.items[item_i + 1].id)
+                && holds(item_i + 1))
+    }
+
+    /// Unfold the section the cursor is on: for a markdown heading, all of it.
+    pub(crate) fn unfold(&mut self) -> Res<()> {
+        if is_markdown_heading(&self.items[self.cursor]) {
+            if iter::once(self.cursor)
+                .chain(self.subtree(self.cursor))
+                .any(|i| self.collapsed.contains(&self.items[i].id))
+            {
+                self.show_markdown_subtree(self.cursor);
+                self.unfolded.insert(self.items[self.cursor].id);
+                self.invalidate();
+            }
+            return Ok(());
+        }
+        if self.is_collapsed(self.get_selected_item()) {
+            self.toggle_section()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn toggle_section(&mut self) -> Res<()> {
         self.anchor = None;
         let selected = &self.items[self.cursor];
 
+        if is_markdown_heading(selected) {
+            self.cycle_markdown_heading(self.cursor);
+            self.clamp_scroll();
+            return Ok(());
+        }
         if selected.data.is_section() {
             let id = selected.id;
             let unfolded = if self.collapsed.remove(&id) {
@@ -2654,6 +2812,10 @@ pub(crate) fn print_screen(term: &mut TermBackend, screen: &Screen) -> Res<()> {
 }
 
 fn layout_item<'a>(layout: &mut UiTree<'a>, screen: &'a Screen, hide_cursor: bool, line: ItemView) {
+    // A markdown heading's body is drawn as the rows under it.
+    if matches!(screen.items[line.item_index].data, ItemData::MarkdownBody) {
+        return;
+    }
     let style = &screen.config.style;
     let is_line_sel = line.selected;
 
@@ -2693,14 +2855,22 @@ fn layout_item<'a>(layout: &mut UiTree<'a>, screen: &'a Screen, hide_cursor: boo
             ui::item::layout_rendered(layout, row, bg);
             return;
         }
+        // A markdown heading folded, or with its text folded, even if it has none, is indented
+        // by how many headings it is under, so that folded headings read as an outline.
+        if let ItemData::HunkLine {
+            heading: Some(nesting),
+            ..
+        } = item.data
+            && nesting > 0
+            && (screen.is_collapsed(item)
+                || screen.is_collapsed(&screen.items[line.item_index + 1]))
+        {
+            layout_span(layout, ("  ".repeat(nesting).into(), bg));
+        }
         ui::item::layout_item(layout, item, &screen.config, bg);
 
         // A collapsed section says so only when it is hiding something.
-        let has_children = screen
-            .items
-            .get(line.item_index + 1)
-            .is_some_and(|next| next.depth > item.depth);
-        if has_children && screen.is_collapsed(item) {
+        if screen.is_folded(line.item_index) {
             layout_span(layout, ("…".into(), bg));
         }
     });
@@ -3027,7 +3197,7 @@ mod tests {
                             line_range: 0..0,
                             line_indices: vec![line_i],
                             record_columns: vec![0],
-                            heading: false,
+                            heading: None,
                         }
                     } else {
                         ItemData::default()

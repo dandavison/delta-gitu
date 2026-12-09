@@ -170,10 +170,10 @@ pub(crate) fn with_threads(
     // Where the right column starts in each hunk the renderer draws side by side: the first column
     // past 0 that a record of one of its rows starts at. A hunk with none is drawn unified.
     let mut split: HashMap<(usize, usize, usize), usize> = HashMap::new();
-    /// A line's row: its depth, whether it is a heading, its lines and its hunk.
+    /// A line's row: its depth, the depth of a thread on it, its lines and its hunk.
     struct LineRow {
         depth: usize,
-        heading: bool,
+        thread_depth: usize,
         keys: Vec<(String, Side, u32)>,
         commit: Option<String>,
         hunk: (usize, usize, usize),
@@ -218,7 +218,7 @@ pub(crate) fn with_threads(
                     lines.insert(key.clone(), i);
                 }
             }
-            hunk_of.insert(i, (line.hunk, line.depth + usize::from(line.heading)));
+            hunk_of.insert(i, (line.hunk, line.thread_depth));
             continue;
         }
         last_line = None;
@@ -308,11 +308,13 @@ pub(crate) fn with_threads(
                         keys.push((path.clone(), side, n));
                     }
                 }
-                // A thread on a heading goes inside its section, so that it folds with it.
-                hunk_of.insert(i, (hunk, item.depth + usize::from(*heading)));
+                // A thread on a markdown heading goes in the heading's body (see
+                // `items::nest_under_markdown_headings`), so that it folds with it.
+                let thread_depth = item.depth + if heading.is_some() { 2 } else { 0 };
+                hunk_of.insert(i, (hunk, thread_depth));
                 last_line = Some(LineRow {
                     depth: item.depth,
-                    heading: *heading,
+                    thread_depth,
                     keys,
                     commit: line_commit,
                     hunk,

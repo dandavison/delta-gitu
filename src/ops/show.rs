@@ -36,13 +36,7 @@ impl OpTrait for ShowOrUnfold {
         if !target.is_section() {
             return None;
         }
-        Some(Rc::new(|app, _term| {
-            let screen = app.screen_mut();
-            if screen.is_collapsed(screen.get_selected_item()) {
-                screen.toggle_section()?;
-            }
-            Ok(())
-        }))
+        Some(Rc::new(|app, _term| app.screen_mut().unfold()))
     }
 
     fn is_target_op(&self) -> bool {

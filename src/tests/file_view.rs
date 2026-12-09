@@ -1321,10 +1321,9 @@ fn toggling_line_numbers_in_file_view_after_disabling_in_diff_view_turns_them_on
     );
 }
 
-/// A markdown file with a nested heading, inline code, a heading in a code block, and text before
-/// its first heading.
-const OUTLINE: &str =
-    "intro\n# One\nalpha\n## One sub\n`beta`\n```\n# not a heading\n```\n# Two\ngamma\n";
+/// A markdown file with nested headings, one with no text of its own, inline code, a heading in
+/// a code block, and text before its first heading.
+const OUTLINE: &str = "intro\n# One\nalpha\n## One sub\n`beta`\n```\n# not a heading\n```\n# Two\n## Two sub\ngamma\n";
 
 /// `tab` on a markdown heading in the file view folds the rows up to the next heading of its
 /// level or higher, including its subheadings; then, as in org-mode, shows its subheadings
@@ -1467,7 +1466,13 @@ fn shift_tab_folds_a_markdown_files_outermost_headings() {
         column_of(&screen, "# One"),
         "{screen}"
     );
-    assert!(row_of(&screen, "# Two").ends_with('…'), "{screen}");
+    assert_eq!(
+        column_of(&screen, "## Two sub"),
+        column_of(&screen, "# Two") + 2,
+        "{screen}"
+    );
+    assert!(!row_of(&screen, "# Two").ends_with('…'), "{screen}");
+    assert!(row_of(&screen, "## Two sub").ends_with('…'), "{screen}");
 
     ctx.update(&mut app, keys("<backtab>"));
     let screen = ctx.redact_buffer();
