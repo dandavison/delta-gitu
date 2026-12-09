@@ -1184,6 +1184,14 @@ mod tests {
         );
     }
 
+    /// A feature key can be written as `bind` writes keys, with modifiers.
+    #[test]
+    fn git_config_sets_feature_keys_with_modifiers() {
+        let config = configured("", "[delta]\n\tfeature-key = my-feature ctrl+p\n");
+        let keys = config.general.diff_renderer.feature_keys;
+        assert_eq!(keys["my-feature"].to_string(), "ctrl+p");
+    }
+
     /// A command is its own name, dashes and all, then the command.
     #[test]
     fn git_config_sets_commands_by_name() {

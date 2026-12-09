@@ -55,6 +55,40 @@ fn a_command_key_runs_the_command_on_the_file_under_the_cursor() {
     );
 }
 
+/// A command's key can have modifiers, written as `bind` writes keys, and the
+/// help lists it so.
+#[test]
+fn a_command_key_with_modifiers_runs_the_command() {
+    let mut ctx = setup_clone!();
+    fs::write(ctx.dir.join("a file"), "").unwrap();
+    let configured = crate::config::configured(
+        "",
+        "[delta]\n\tcommand = record echo {file} > recorded\n\tfeature-key = record ctrl+t\n",
+    );
+    let config = ctx.config();
+    config.general.commands = configured.general.commands;
+    config.general.diff_renderer.feature_keys = configured.general.diff_renderer.feature_keys;
+    let mut app = ctx.init_app();
+
+    ctx.resize(&mut app, &[super::HELP_FITS]);
+    ctx.update(&mut app, keys("?"));
+    let buffer = ctx.redact_buffer();
+    assert!(
+        regex::Regex::new(r"\bctrl\+t +record")
+            .unwrap()
+            .is_match(&buffer),
+        "{buffer}"
+    );
+    ctx.update(&mut app, keys("<esc>/a file<enter><ctrl+t>"));
+
+    assert_eq!(
+        fs::read_to_string(ctx.dir.join("recorded")).unwrap(),
+        "a file\n",
+        "{}",
+        ctx.redact_buffer()
+    );
+}
+
 /// In the file view, `{file}` is the file open, and a command that rewrites it
 /// leaves the view showing what it wrote.
 #[test]
