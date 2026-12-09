@@ -411,7 +411,7 @@ pub(crate) fn renderer_command(
     Some(command)
 }
 
-/// Render a whole file directly through `cat_command` (e.g. `delta --paging=never cat`) with
+/// Render a whole file directly through `cat_command` (e.g. `delta --paging=never cat --color=always`) with
 /// OSC 1717 V1 metadata, avoiding a synthetic diff.
 pub(crate) fn render_file_with_cat(
     command: &[String],

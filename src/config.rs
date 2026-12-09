@@ -311,7 +311,7 @@ pub struct DiffRendererConfig {
     /// (<https://github.com/stefanhaller/diff-line-metadata-spec/blob/main/diff-line-metadata-osc-1717.md>).
     #[serde(skip)]
     pub command: Vec<String>,
-    /// Command for rendering a whole file directly (e.g. `[delta, "--paging=never", "cat"]`),
+    /// Command for rendering a whole file directly (e.g. `[delta, "--paging=never", "cat", "--color=always"]`),
     /// set by `delta tui`. Receives `--file-name <display-path> <disk-path>` and emits
     /// ANSI-colored output carrying OSC 1717 V1 metadata without synthetic `@@` hunk headers.
     #[serde(skip)]
@@ -1398,15 +1398,19 @@ mod tests {
         std::fs::write(&toml_path, "").unwrap();
         let mut config = super::init_config_from(toml_path).unwrap();
         config.general.diff_renderer.command = vec!["delta".into()];
-        config.general.diff_renderer.cat_command =
-            vec!["delta".into(), "--paging=never".into(), "cat".into()];
+        config.general.diff_renderer.cat_command = vec![
+            "delta".into(),
+            "--paging=never".into(),
+            "cat".into(),
+            "--color=always".into(),
+        ];
         config.general.diff_renderer.rg_command = vec!["delta".into(), "rgi".into()];
 
         let resolved = config.resolved(dir.path(), None).unwrap();
         assert_eq!(resolved.general.diff_renderer.command, vec!["delta"]);
         assert_eq!(
             resolved.general.diff_renderer.cat_command,
-            vec!["delta", "--paging=never", "cat"]
+            vec!["delta", "--paging=never", "cat", "--color=always"]
         );
         assert_eq!(
             resolved.general.diff_renderer.rg_command,
