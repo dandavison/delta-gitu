@@ -280,7 +280,14 @@ impl<W: Write> CrosstermWriter<W> {
 
     fn flush(&mut self) -> io::Result<()> {
         if !self.buf.is_empty() {
+            // Writing blocks while the terminal is behind in reading what it was sent.
+            let started = std::time::Instant::now();
             self.out.write_all(&self.buf)?;
+            log::debug!(
+                "frame: wrote {} bytes in {:?}",
+                self.buf.len(),
+                started.elapsed()
+            );
             self.buf.clear();
         }
         self.out.flush()?;

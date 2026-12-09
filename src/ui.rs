@@ -49,6 +49,7 @@ pub(crate) fn ui(term: &mut TermBackend, state: &mut State) -> Res<()> {
     // Held while drawing, so that the busy spinner doesn't draw in the middle of the frame.
     let turns = term.turns();
     let _turn = crate::term::take_turn(&turns);
+    let started = std::time::Instant::now();
     let size = term.size().unwrap();
 
     // The screen gets what the panels below it leave, and has to know before it
@@ -103,6 +104,12 @@ pub(crate) fn ui(term: &mut TermBackend, state: &mut State) -> Res<()> {
         .and_then(|()| term.queue_images(&placements, &kept));
     term.end_sync_update();
     res?;
+    log::debug!(
+        "frame: built in {:?}, with {} images, {} sent",
+        started.elapsed(),
+        placements.len(),
+        kept.iter().filter(|&&kept| !kept).count()
+    );
 
     term.flush().map_err(Error::Term)?;
 

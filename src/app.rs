@@ -426,7 +426,12 @@ impl App {
     pub fn update(&mut self, term: &mut Term, event: Option<Event>) -> Res<()> {
         let is_tick = event.is_none();
         if let Some(e) = event {
+            let started = Instant::now();
+            let key = matches!(e, Event::Key(_));
             self.handle_event(term, e)?;
+            if key {
+                log::debug!("key: handled in {:?}", started.elapsed());
+            }
         }
 
         self.rerender_at_terminal_width(term)?;
