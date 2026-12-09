@@ -455,6 +455,7 @@ impl Source {
                     stat,
                     truncated: false,
                     whole_file: false,
+                    images_in: None,
                 };
                 (Input::Command(command), shape, difftastic)
             }
@@ -466,6 +467,7 @@ impl Source {
                     stat: Stat::No,
                     truncated: *truncated,
                     whole_file: false,
+                    images_in: None,
                 };
                 (Input::Text(text.clone()), shape, None)
             }
@@ -473,13 +475,14 @@ impl Source {
                 disk_path,
                 display_path,
             } => {
-                let shape = Shape::Diff {
+                let mut shape = Shape::Diff {
                     diff_type: DiffType::TreeToTree,
                     named_commit: false,
                     show_commit: None,
                     stat: Stat::No,
                     truncated: false,
                     whole_file: true,
+                    images_in: None,
                 };
                 let raw = whole_file_content(disk_path, display_path)?;
                 let patch = whole_file_patch(display_path, &raw);
@@ -491,6 +494,11 @@ impl Source {
                             .markdown_renderer
                             .render(&raw, params.width(), display_path)
                 {
+                    if config.general.inline_images == crate::config::InlineImages::Sixel
+                        && let Shape::Diff { images_in, .. } = &mut shape
+                    {
+                        *images_in = disk_path.parent().map(std::path::Path::to_owned);
+                    }
                     return Ok((Stream::from_rendered(patch, rendered), shape));
                 }
                 if !config.general.diff_renderer.cat_command.is_empty() {
@@ -589,6 +597,9 @@ enum Shape {
         /// Whether it is a file whole (see [`Source::File`]), which is never folded or headed by
         /// a stat row, as it is the one file, and has no changes.
         whole_file: bool,
+        /// The directory a markdown file's images are in, for a file whole whose images are
+        /// drawn (see [`crate::inline_image`]).
+        images_in: Option<std::path::PathBuf>,
     },
     /// Output with no diff in it, which the renderer draws.
     Rows { truncated: bool },
@@ -622,6 +633,7 @@ fn built(
             stat: Stat::No,
             truncated: false,
             whole_file: false,
+            images_in: None,
         };
         let diff_items = built(config, Some(repo), params, &diff_shape, snapshot)?;
         let dir = repo.workdir().unwrap_or(repo.path());
@@ -651,6 +663,7 @@ fn built(
             stat,
             truncated,
             whole_file,
+            images_in,
         } => {
             let mut items = Vec::new();
             let headed_by_stat = !whole_file
@@ -752,6 +765,19 @@ fn built(
                         .collect()
                 } else {
                     drawn
+                };
+                let drawn = match images_in {
+                    // An empty file has no hunk, and no images.
+                    Some(dir) if diff.file_diffs.first().is_some_and(|f| !f.hunks.is_empty()) => {
+                        crate::inline_image::with_images(
+                            drawn,
+                            diff.hunk_content(0, 0),
+                            dir,
+                            params.size,
+                            config,
+                        )?
+                    }
+                    _ => drawn,
                 };
                 items.extend(if headed_by_stat {
                     items::headed_by_counted_stat(drawn, params.width(), true)

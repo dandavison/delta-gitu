@@ -210,6 +210,13 @@ impl<W: Write> CrosstermWriter<W> {
         Ok(())
     }
 
+    /// Write `bytes`, such as a sixel image, which leaves the cursor and style unknown.
+    fn raw(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+        self.cursor = None;
+        self.last_style = None;
+    }
+
     fn begin_sync_update(&mut self) {
         self.buf.extend_from_slice(b"\x1b[?2026h");
     }
@@ -354,6 +361,7 @@ pub struct TestBuffer {
 
 impl TestBuffer {
     pub fn new(width: u16, height: u16) -> Self {
+        crate::inline_image::set_cell_pixels((1, 1), crate::inline_image::TEST_CELL);
         TestBuffer {
             cells: vec![TestCell::default(); width as usize * height as usize],
             images: vec![],
@@ -473,6 +481,45 @@ impl TermBackend {
         }
     }
 
+    /// Draw each of `placements`, the images of the frame, over the text drawn.
+    pub(crate) fn queue_images(
+        &mut self,
+        placements: &[crate::inline_image::Placement],
+    ) -> Res<()> {
+        match self {
+            TermBackend::Crossterm(t) => {
+                for placement in placements {
+                    let sixel = placement
+                        .image
+                        .sixel(placement.first_row, placement.rows)
+                        .map_err(|e| Error::Term(io::Error::other(e)))?;
+                    t.move_cursor(placement.x, placement.y)
+                        .map_err(Error::Term)?;
+                    t.raw(sixel.as_bytes());
+                }
+                Ok(())
+            }
+            TermBackend::Test { buffer, .. } => {
+                for placement in placements {
+                    placement
+                        .image
+                        .sixel(placement.first_row, placement.rows)
+                        .map_err(|e| Error::Term(io::Error::other(e)))?;
+                }
+                buffer.images = placements
+                    .iter()
+                    .map(|placement| TestImage {
+                        x: placement.x,
+                        y: placement.y,
+                        first_row: placement.first_row,
+                        rows: placement.rows,
+                    })
+                    .collect();
+                Ok(())
+            }
+        }
+    }
+
     pub(crate) fn begin_sync_update(&mut self) {
         if let TermBackend::Crossterm(t) = self {
             t.begin_sync_update();
@@ -530,7 +577,14 @@ pub(crate) fn styled(text: &str, style: &Style) -> String {
 impl TermBackend {
     pub(crate) fn size(&self) -> io::Result<(u16, u16)> {
         match self {
-            TermBackend::Crossterm(_) => crossterm::terminal::size(),
+            TermBackend::Crossterm(_) => {
+                let size = crossterm::terminal::size()?;
+                let pixels = crossterm::terminal::window_size()
+                    .map(|window| (window.width, window.height))
+                    .unwrap_or((0, 0));
+                crate::inline_image::set_cell_pixels(size, pixels);
+                Ok(size)
+            }
             TermBackend::Test { buffer, .. } => Ok((buffer.width, buffer.height)),
         }
     }

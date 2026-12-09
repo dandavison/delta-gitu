@@ -15,6 +15,7 @@ mod feature_key;
 mod file_watcher;
 mod git;
 mod gitu_diff;
+mod inline_image;
 mod item_data;
 mod items;
 mod key_parser;

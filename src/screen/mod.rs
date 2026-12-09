@@ -1683,6 +1683,14 @@ impl Screen {
             .take_while(move |&(item_i, at)| at + self.item_height(item_i) <= self.size.1 as usize)
     }
 
+    /// The image drawn on each row of the viewport the content reaches, if any, by the row.
+    pub(crate) fn image_rows(
+        &self,
+    ) -> impl Iterator<Item = (u16, Option<&crate::inline_image::ImageRow>)> {
+        self.screen_rows()
+            .map(|(item_i, at)| (at as u16, self.items[item_i].image.as_ref()))
+    }
+
     /// The item drawn at `row` of the viewport, if the content reaches it.
     fn item_at_row(&self, row: usize) -> Option<usize> {
         self.screen_rows()

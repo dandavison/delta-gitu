@@ -91,6 +91,8 @@ pub(crate) struct Item {
     /// The item whose fold this one takes when it is new to the screen, if
     /// the screen has had that item.
     pub(crate) folds_like: Option<ItemId>,
+    /// The row of an image drawn on this row, which is otherwise blank.
+    pub(crate) image: Option<crate::inline_image::ImageRow>,
 }
 
 /// Build the items for a diff drawn by the configured renderer.

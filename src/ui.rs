@@ -83,7 +83,16 @@ pub(crate) fn ui(term: &mut TermBackend, state: &mut State) -> Res<()> {
     items.sort_by_key(|item| [item.pos[1], item.pos[0]]);
 
     term.begin_sync_update();
-    let res = print_spans(term, size, items, &highlight);
+    let res = print_spans(term, size, items, &highlight).and_then(|()| {
+        // Drawn after the text, which writes over them, and never on the terminal's last row,
+        // where drawing one would scroll the terminal.
+        let screen = state.screens.last().unwrap();
+        let bottom = rows.min(size.1.saturating_sub(1));
+        term.queue_images(&crate::inline_image::placements(
+            screen.image_rows(),
+            bottom,
+        ))
+    });
     term.end_sync_update();
     res?;
 
