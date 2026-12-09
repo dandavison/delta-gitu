@@ -954,6 +954,9 @@ mod writer_tests {
         assert!(frame2.contains("\x1b[0m"), "{frame2:?}");
     }
 
+    // tmux does not run on native Windows, where crossterm also refuses keyboard enhancement
+    // without a console that takes escape sequences, as in CI.
+    #[cfg(unix)]
     #[test]
     fn tmux_enables_and_disables_modify_other_keys() {
         let mut w = CrosstermWriter::new(CountingWriter::default());
