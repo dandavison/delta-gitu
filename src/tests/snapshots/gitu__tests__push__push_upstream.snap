@@ -20,6 +20,6 @@ expression: ctx.redact_buffer()
                                                                                                                         |
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────|
 $ git push origin refs/heads/main:refs/heads/main                                                                       |
-To file://                                                                                                               
+To ../remote                                                                                                            |
    b66a0bf..e7eb2bd  main -> main                                                                                       |
 styles_hash: 4131b09e2f21c8e1

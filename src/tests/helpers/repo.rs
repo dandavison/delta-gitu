@@ -41,12 +41,15 @@ impl RepoTestContext {
         let remote_dir = dir.join("remote");
         copy_dir(&template.join("remote"), &remote_dir);
         copy_dir(&template.join("local"), &local_dir);
-        // git clone recorded where it cloned from in the clone's config and its reflog.
-        let url = |remote: &Path| Url::from_file_path(remote).unwrap().to_string();
+        // git clone recorded where it cloned from in the clone's config and its reflog. The
+        // remote's URL is relative, so that what git prints of it, which snapshots hold, is the
+        // same wherever the tests run.
         replace_in_files(
             &local_dir.join(".git"),
-            &url(&template.join("remote")),
-            &url(&remote_dir),
+            Url::from_file_path(template.join("remote"))
+                .unwrap()
+                .as_str(),
+            ORIGIN_URL,
         );
 
         let local_repo = open_repo(&local_dir);
@@ -127,6 +130,9 @@ fn replace_in_files(git_dir: &Path, from: &str, to: &str) {
     logs(&git_dir.join("logs"), &replace);
 }
 
+/// The URL of a test clone's remote, relative to the clone.
+const ORIGIN_URL: &str = "../remote";
+
 /// The commit every test repository starts at.
 const INITIAL_COMMIT: &str = "b66a0bf";
 
@@ -148,9 +154,12 @@ fn assert_local_test_repo(repo: &git2::Repository, local_dir: &Path, remote_dir:
     assert!(head.starts_with(INITIAL_COMMIT), "{head}");
 
     let origin = repo.find_remote("origin").unwrap();
-    let actual = Url::parse(origin.url().unwrap()).unwrap();
-    let expected = Url::from_file_path(remote_dir).unwrap();
-    assert_eq!(actual, expected, "unexpected origin URL for test repo");
+    assert_eq!(origin.url(), Some(ORIGIN_URL));
+    assert_eq!(
+        fs::canonicalize(local_dir.join(ORIGIN_URL)).unwrap(),
+        fs::canonicalize(remote_dir).unwrap(),
+        "unexpected origin for test repo"
+    );
 }
 
 fn assert_remote_test_repo(repo: &git2::Repository) {

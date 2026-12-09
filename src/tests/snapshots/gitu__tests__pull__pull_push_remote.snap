@@ -19,7 +19,7 @@ expression: ctx.redact_buffer()
                                                                                                                         |
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────|
 $ git pull origin refs/heads/main                                                                                       |
-From file://                                                                                                             
+From ../remote                                                                                                          |
  * branch            main       -> FETCH_HEAD                                                                           |
 Already up to date.                                                                                                     |
 styles_hash: 80f019304f6ec24c

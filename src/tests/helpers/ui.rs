@@ -332,8 +332,6 @@ impl TestContext {
         };
         let mut debug_output = format!("{:?}", DebugBuffer(buffer));
 
-        redact(&mut debug_output, "From file://(.*)\n");
-        redact(&mut debug_output, "To file://(/.*)\n");
         // The fixtures' commit dates are fixed, so their age grows as time
         // passes. Only its width, which the layout depends on, is kept.
         redact_all(&mut debug_output, r"(\d+[mhdwMy]) \|");
@@ -399,14 +397,6 @@ pub(crate) fn renderer() -> Vec<String> {
         .map(String::from)
         .to_vec(),
         Ok(other) => panic!("GITU_TEST_RENDERER={other}: expected delta or unset"),
-    }
-}
-
-fn redact(debug_output: &mut String, regex: &str) {
-    let re = Regex::new(regex).unwrap();
-    if let Some(caps) = re.captures(debug_output) {
-        let c = caps.get(1).unwrap();
-        debug_output.replace_range(c.range(), &" ".repeat(c.len()));
     }
 }
 
