@@ -1327,7 +1327,8 @@ const OUTLINE: &str =
     "intro\n# One\nalpha\n## One sub\n`beta`\n```\n# not a heading\n```\n# Two\ngamma\n";
 
 /// `tab` on a markdown heading in the file view folds the rows up to the next heading of its
-/// level or higher, including its subheadings, and unfolds them again.
+/// level or higher, including its subheadings; then, as in org-mode, shows its subheadings
+/// folded, without its own text; then shows all of it.
 fn assert_markdown_heading_folds(ctx: &mut TestContext, app: &mut crate::app::App) {
     ctx.update(app, keys(".notes<enter>/One<enter>"));
     assert!(cursor_row(ctx).contains("One"), "{}", ctx.redact_buffer());
@@ -1345,8 +1346,17 @@ fn assert_markdown_heading_folds(ctx: &mut TestContext, app: &mut crate::app::Ap
 
     ctx.update(app, keys("<tab>"));
     let screen = ctx.redact_buffer();
+    assert!(cursor_row(ctx).contains("One"), "{screen}");
+    assert!(screen.contains("One sub"), "{screen}");
+    assert!(!screen.contains("alpha"), "{screen}");
+    assert!(!screen.contains("beta"), "{screen}");
+    assert!(screen.contains("gamma"), "{screen}");
+
+    ctx.update(app, keys("<tab>"));
+    let screen = ctx.redact_buffer();
     assert!(screen.contains("alpha"), "{screen}");
     assert!(screen.contains("beta"), "{screen}");
+    assert!(screen.contains("not a heading"), "{screen}");
 }
 
 #[test]
@@ -1421,8 +1431,9 @@ fn headings_fold_only_in_markdown_files() {
     assert!(screen.contains("alpha"), "{screen}");
 }
 
-/// `shift+tab` in a markdown file's view folds its outermost headings, and again opens them, as
-/// it folds a diff's files.
+/// `shift+tab` in a markdown file's view steps through org-mode's views: its outermost headings
+/// folded; every heading, indented by how deeply it is nested, without the text under it; and
+/// all of it.
 #[test]
 fn shift_tab_folds_a_markdown_files_outermost_headings() {
     let mut ctx = setup_clone!();
@@ -1441,8 +1452,96 @@ fn shift_tab_folds_a_markdown_files_outermost_headings() {
 
     ctx.update(&mut app, keys("<backtab>"));
     let screen = ctx.redact_buffer();
+    assert!(screen.contains("intro"), "{screen}");
+    assert!(!screen.contains("alpha"), "{screen}");
+    assert!(!screen.contains("beta"), "{screen}");
+    assert!(!screen.contains("not a heading"), "{screen}");
+    assert!(!screen.contains("gamma"), "{screen}");
+    assert_eq!(
+        column_of(&screen, "## One sub"),
+        column_of(&screen, "# One") + 2,
+        "{screen}"
+    );
+    assert_eq!(
+        column_of(&screen, "# Two"),
+        column_of(&screen, "# One"),
+        "{screen}"
+    );
+    assert!(row_of(&screen, "# Two").ends_with('…'), "{screen}");
+
+    ctx.update(&mut app, keys("<backtab>"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("alpha"), "{screen}");
     assert!(screen.contains("beta"), "{screen}");
     assert!(screen.contains("gamma"), "{screen}");
+    assert_eq!(
+        column_of(&screen, "## One sub"),
+        column_of(&screen, "# One"),
+        "{screen}"
+    );
+}
+
+/// The row of `screen` that shows `text`, without the test terminal's right edge.
+fn row_of<'a>(screen: &'a str, text: &str) -> &'a str {
+    screen
+        .lines()
+        .find(|row| row.contains(text))
+        .unwrap_or_else(|| panic!("no {text:?}:\n{screen}"))
+        .trim_end_matches('|')
+        .trim_end()
+}
+
+/// The column `text` starts at in its row of `screen`.
+fn column_of(screen: &str, text: &str) -> usize {
+    let row = row_of(screen, text);
+    row[..row.find(text).unwrap()].chars().count()
+}
+
+/// Every heading of a rendered markdown file shows as its text alone, without the rule under
+/// it, when `shift+tab` shows the headings without their text.
+#[test]
+fn rendered_markdown_headings_show_without_rules_in_the_contents_view() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    commit(&ctx.dir, "notes.md", OUTLINE);
+    ctx.config().general.markdown_renderer = super::markdown::fake_markdown_renderer();
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(&mut app, keys(".notes<enter><backtab><backtab>"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("One"), "{screen}");
+    assert!(screen.contains("Two"), "{screen}");
+    assert!(!screen.contains("═════"), "{screen}");
+    assert!(!screen.contains("alpha"), "{screen}");
+}
+
+/// In the view of every heading, `tab` on one shows the text under it and its subheadings, and
+/// `right` and `left` show and fold one, as `tab` would.
+#[test]
+fn tab_and_right_and_left_on_a_heading_in_the_contents_view() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    commit(&ctx.dir, "notes.md", OUTLINE);
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(
+        &mut app,
+        keys(".notes<enter><backtab><backtab>/One<enter><tab>"),
+    );
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("alpha"), "{screen}");
+    assert!(screen.contains("beta"), "{screen}");
+    assert!(!screen.contains("gamma"), "{screen}");
+
+    ctx.update(&mut app, keys("/Two<enter><right>"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("gamma"), "{screen}");
+
+    ctx.update(&mut app, keys("<left>"));
+    let screen = ctx.redact_buffer();
+    assert!(cursor_row(&ctx).contains("Two"), "{screen}");
+    assert!(!screen.contains("gamma"), "{screen}");
+    assert!(screen.contains("alpha"), "{screen}");
 }
 
 /// `right` unfolds a folded heading, and `left` folds it again rather than leaving the view, as
