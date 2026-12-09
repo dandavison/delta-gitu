@@ -1420,3 +1420,79 @@ fn headings_fold_only_in_markdown_files() {
     let screen = ctx.redact_buffer();
     assert!(screen.contains("alpha"), "{screen}");
 }
+
+/// `shift+tab` in a markdown file's view folds its outermost headings, and again opens them, as
+/// it folds a diff's files.
+#[test]
+fn shift_tab_folds_a_markdown_files_outermost_headings() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    commit(&ctx.dir, "notes.md", OUTLINE);
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(&mut app, keys(".notes<enter>/beta<enter><backtab>"));
+    let screen = ctx.redact_buffer();
+    assert!(cursor_row(&ctx).contains("One"), "{screen}");
+    assert!(screen.contains("intro"), "{screen}");
+    assert!(screen.contains("Two"), "{screen}");
+    assert!(!screen.contains("alpha"), "{screen}");
+    assert!(!screen.contains("One sub"), "{screen}");
+    assert!(!screen.contains("gamma"), "{screen}");
+
+    ctx.update(&mut app, keys("<backtab>"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("beta"), "{screen}");
+    assert!(screen.contains("gamma"), "{screen}");
+}
+
+/// `right` unfolds a folded heading, and `left` folds it again rather than leaving the view, as
+/// they do a diff's files.
+#[test]
+fn right_and_left_unfold_and_fold_a_markdown_heading() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    commit(&ctx.dir, "notes.md", OUTLINE);
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(&mut app, keys(".notes<enter>/One<enter><tab><right>"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("alpha"), "{screen}");
+
+    ctx.update(&mut app, keys("<down><left>"));
+    let screen = ctx.redact_buffer();
+    assert!(cursor_row(&ctx).contains("One"), "{screen}");
+    assert!(screen.contains("intro"), "{screen}");
+    assert!(!screen.contains("alpha"), "{screen}");
+}
+
+/// `alt+down` and `alt+up` step between headings of a level, and `alt+left` goes to the heading
+/// a line is under, as they step between a diff's files and hunks.
+#[test]
+fn alt_arrows_move_between_markdown_headings() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    commit(&ctx.dir, "notes.md", OUTLINE);
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(&mut app, keys(".notes<enter>/One<enter><alt+down>"));
+    assert!(cursor_row(&ctx).contains("Two"), "{}", ctx.redact_buffer());
+    ctx.update(&mut app, keys("<alt+up>"));
+    assert!(
+        cursor_row(&ctx).contains("# One"),
+        "{}",
+        ctx.redact_buffer()
+    );
+
+    ctx.update(&mut app, keys("/beta<enter><alt+left>"));
+    assert!(
+        cursor_row(&ctx).contains("One sub"),
+        "{}",
+        ctx.redact_buffer()
+    );
+    ctx.update(&mut app, keys("<alt+left>"));
+    assert!(
+        cursor_row(&ctx).contains("# One"),
+        "{}",
+        ctx.redact_buffer()
+    );
+}
