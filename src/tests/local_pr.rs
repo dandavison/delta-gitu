@@ -4915,6 +4915,9 @@ fn send_message_command_runs_asynchronously_and_shows_progress_before_completion
 
 /// Pressing `ctrl+c` on a thread with an active `send-message-command` sends `SIGTERM` to the
 /// command, clears unfinished progress, and stops pulsing.
+// Unix only, as on Windows cancelling does not stop the command: delta tui sends `SIGTERM` to the
+// command's process group, and Windows has neither.
+#[cfg(unix)]
 #[test]
 fn cancel_agent_sends_sigterm_and_clears_progress() {
     let mut ctx = setup_clone!();
