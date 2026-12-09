@@ -1,5 +1,5 @@
 use crate::style::{Color, Modifier, Style};
-use crate::{Res, config::Config, error::Error};
+use crate::{Res, error::Error};
 use crossterm::{
     QueueableCommand,
     cursor::{self, MoveTo},
@@ -151,6 +151,8 @@ pub struct CrosstermWriter<W = Stdout> {
     cursor: Option<(u16, u16)>,
     /// The images on screen, as far as gitu knows: those it drew, until the screen is cleared.
     images: Vec<crate::inline_image::Placement>,
+    /// Whether gitu has asked the terminal to send mouse events.
+    mouse_captured: bool,
 }
 
 impl<W: Write> CrosstermWriter<W> {
@@ -161,6 +163,7 @@ impl<W: Write> CrosstermWriter<W> {
             last_style: None,
             cursor: None,
             images: vec![],
+            mouse_captured: false,
         }
     }
 
@@ -235,13 +238,10 @@ impl<W: Write> CrosstermWriter<W> {
         Ok(())
     }
 
-    fn queue_setup_sequences(&mut self, mouse_support: bool, in_tmux: bool) -> io::Result<()> {
+    fn queue_setup_sequences(&mut self, in_tmux: bool) -> io::Result<()> {
         self.images.clear();
         self.buf.queue(EnterAlternateScreen)?;
         self.buf.queue(cursor::Hide)?;
-        if mouse_support {
-            self.buf.queue(EnableMouseCapture)?;
-        }
         // A paste arrives whole rather than as keys, for a comment box to take.
         self.buf.queue(EnableBracketedPaste)?;
         // Ask modern terminals to distinguish shift+enter from enter.
@@ -256,16 +256,12 @@ impl<W: Write> CrosstermWriter<W> {
         Ok(())
     }
 
-    fn queue_reset_sequences(
-        &mut self,
-        mouse_support: bool,
-        leave_alt_screen: bool,
-        in_tmux: bool,
-    ) -> io::Result<()> {
+    /// Unconditionally disables mouse capture, so that a panic hook resetting a terminal it knows
+    /// nothing about gives it back without capture.
+    fn queue_reset_sequences(&mut self, leave_alt_screen: bool, in_tmux: bool) -> io::Result<()> {
         self.images.clear();
-        if mouse_support {
-            self.buf.queue(DisableMouseCapture)?;
-        }
+        self.buf.queue(DisableMouseCapture)?;
+        self.mouse_captured = false;
         if in_tmux {
             self.buf.extend_from_slice(b"\x1b[>4;0m");
         }
@@ -682,19 +678,37 @@ impl TermBackend {
         }
     }
 
-    pub fn setup_term(&mut self, config: &Config) -> io::Result<()> {
+    /// Take the terminal. Mouse capture is left to [`TermBackend::capture_mouse`], which each
+    /// update of the app calls as the config in force says.
+    pub fn setup_term(&mut self) -> io::Result<()> {
         match self {
             TermBackend::Crossterm(crossterm_backend) => {
                 enable_raw_mode()?;
-                crossterm_backend.queue_setup_sequences(
-                    config.general.mouse_support,
-                    std::env::var_os("TMUX").is_some(),
-                )?;
+                crossterm_backend.queue_setup_sequences(std::env::var_os("TMUX").is_some())?;
             }
             TermBackend::Test { .. } => {}
         }
 
         self.flush()
+    }
+
+    /// Ask the terminal to send mouse events, or to stop, unless it already does as asked. While
+    /// it sends them, its own selection of text with the mouse is off.
+    pub(crate) fn capture_mouse(&mut self, capture: bool) -> io::Result<()> {
+        match self {
+            TermBackend::Crossterm(crossterm_backend) => {
+                if crossterm_backend.mouse_captured != capture {
+                    if capture {
+                        crossterm_backend.buf.queue(EnableMouseCapture)?;
+                    } else {
+                        crossterm_backend.buf.queue(DisableMouseCapture)?;
+                    }
+                    crossterm_backend.mouse_captured = capture;
+                }
+            }
+            TermBackend::Test { buffer, .. } => buffer.mouse_captured = capture,
+        }
+        Ok(())
     }
 
     /// This terminal's count of [`TERMINAL_TURNS`].
@@ -705,20 +719,17 @@ impl TermBackend {
         }
     }
 
-    pub fn reset_term(&mut self, config: &Config) -> io::Result<()> {
+    pub fn reset_term(&mut self) -> io::Result<()> {
         // The terminal goes to another program, or back to the shell.
         let turns = self.turns();
         let _turn = take_turn(&turns);
         match self {
             TermBackend::Crossterm(crossterm_backend) => {
-                crossterm_backend.queue_reset_sequences(
-                    config.general.mouse_support,
-                    true,
-                    std::env::var_os("TMUX").is_some(),
-                )?;
+                crossterm_backend
+                    .queue_reset_sequences(true, std::env::var_os("TMUX").is_some())?;
                 disable_raw_mode()?;
             }
-            TermBackend::Test { .. } => {}
+            TermBackend::Test { buffer, .. } => buffer.mouse_captured = false,
         }
 
         self.flush()
@@ -727,17 +738,17 @@ impl TermBackend {
     /// Stop gitu as job control stops a program on ctrl+z, giving the
     /// terminal back until the shell continues it, and then take it again. The
     /// test terminal has no job control, and stopping would stop the tests.
-    pub(crate) fn suspend(&mut self, config: &Config) -> io::Result<()> {
+    pub(crate) fn suspend(&mut self) -> io::Result<()> {
         if let TermBackend::Test { .. } = self {
             return Ok(());
         }
-        self.reset_term(config)?;
+        self.reset_term()?;
         #[cfg(unix)]
         // SAFETY: raising a signal touches no memory of this process.
         unsafe {
             libc::raise(libc::SIGTSTP);
         }
-        self.setup_term(config)?;
+        self.setup_term()?;
         self.clear()
     }
 
@@ -759,23 +770,17 @@ impl TermBackend {
         }
     }
 
-    pub(crate) fn reset_term_stay_on_alt_screeen(
-        &mut self,
-        config: &Config,
-    ) -> Result<(), io::Error> {
+    pub(crate) fn reset_term_stay_on_alt_screeen(&mut self) -> Result<(), io::Error> {
         // The terminal goes to another program.
         let turns = self.turns();
         let _turn = take_turn(&turns);
         match self {
             TermBackend::Crossterm(crossterm_backend) => {
-                crossterm_backend.queue_reset_sequences(
-                    config.general.mouse_support,
-                    false,
-                    std::env::var_os("TMUX").is_some(),
-                )?;
+                crossterm_backend
+                    .queue_reset_sequences(false, std::env::var_os("TMUX").is_some())?;
                 disable_raw_mode()?;
             }
-            TermBackend::Test { .. } => {}
+            TermBackend::Test { buffer, .. } => buffer.mouse_captured = false,
         }
 
         self.flush()
@@ -967,27 +972,27 @@ mod writer_tests {
     #[test]
     fn tmux_enables_and_disables_modify_other_keys() {
         let mut w = CrosstermWriter::new(CountingWriter::default());
-        w.queue_setup_sequences(false, true).unwrap();
+        w.queue_setup_sequences(true).unwrap();
         w.flush().unwrap();
         let setup_tmux = String::from_utf8(std::mem::take(&mut w.out.bytes)).unwrap();
         assert!(setup_tmux.contains("\x1b[>4;1m"), "{setup_tmux:?}");
 
-        w.queue_reset_sequences(false, true, true).unwrap();
+        w.queue_reset_sequences(true, true).unwrap();
         w.flush().unwrap();
         let reset_tmux = String::from_utf8(std::mem::take(&mut w.out.bytes)).unwrap();
         assert!(reset_tmux.contains("\x1b[>4;0m"), "{reset_tmux:?}");
 
-        w.queue_reset_sequences(false, false, true).unwrap();
+        w.queue_reset_sequences(false, true).unwrap();
         w.flush().unwrap();
         let reset_alt_tmux = String::from_utf8(std::mem::take(&mut w.out.bytes)).unwrap();
         assert!(reset_alt_tmux.contains("\x1b[>4;0m"), "{reset_alt_tmux:?}");
 
-        w.queue_setup_sequences(false, false).unwrap();
+        w.queue_setup_sequences(false).unwrap();
         w.flush().unwrap();
         let setup_plain = String::from_utf8(std::mem::take(&mut w.out.bytes)).unwrap();
         assert!(!setup_plain.contains("\x1b[>4;1m"), "{setup_plain:?}");
 
-        w.queue_reset_sequences(false, true, false).unwrap();
+        w.queue_reset_sequences(true, false).unwrap();
         w.flush().unwrap();
         let reset_plain = String::from_utf8(std::mem::take(&mut w.out.bytes)).unwrap();
         assert!(!reset_plain.contains("\x1b[>4;0m"), "{reset_plain:?}");

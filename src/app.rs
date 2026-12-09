@@ -434,6 +434,10 @@ impl App {
             }
         }
 
+        // On each update, since a feature turned on or off can change it, and not on drawing, as
+        // `--print` draws without taking the terminal.
+        term.capture_mouse(self.state.config.general.mouse_support)
+            .map_err(Error::Term)?;
         self.rerender_at_terminal_width(term)?;
 
         let watcher_errors = self
@@ -1298,8 +1302,7 @@ impl App {
         // Redirect stderr so we can capture it via `Child::wait_with_output()`
         cmd.stderr(Stdio::piped());
 
-        term.reset_term_stay_on_alt_screeen(&self.state.config)
-            .map_err(Error::Term)?;
+        term.reset_term_stay_on_alt_screeen().map_err(Error::Term)?;
 
         let mut child = cmd.spawn().map_err(Error::SpawnCmd)?;
 
@@ -1316,7 +1319,7 @@ impl App {
 
         let status = child.wait().map_err(Error::CouldntAwaitCmd)?;
 
-        term.setup_term(&self.state.config).map_err(Error::Term)?;
+        term.setup_term().map_err(Error::Term)?;
 
         let out_utf8 = String::from_utf8(strip_ansi_escapes::strip(stderr.clone()))
             .expect("Error turning command output to String");

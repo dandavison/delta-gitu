@@ -225,10 +225,9 @@ pub(crate) fn run_with_app(
         return run_app(app, args, term);
     }
 
-    let config = Arc::clone(&app.state.config);
-    term.setup_term(&config).map_err(Error::Term)?;
+    term.setup_term().map_err(Error::Term)?;
     let result = run_app(app, args, term);
-    term.reset_term(&config).map_err(Error::Term)?;
+    term.reset_term().map_err(Error::Term)?;
     result
 }
 
