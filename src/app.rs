@@ -303,9 +303,7 @@ impl App {
         let clipboard = Clipboard::new()
             .inspect_err(|e| log::warn!("Couldn't initialize clipboard: {e}"))
             .ok();
-        let read_only = repo
-            .as_deref()
-            .is_some_and(|r| config.general.read_only.is_on(r));
+        let read_only = is_read_only(repo.as_deref(), &config);
         let history_dir = repo
             .as_deref()
             .map(|r| r.path().join("delta"))
@@ -356,15 +354,19 @@ impl App {
         // The menu a screen imposes is in force from the first key on, not from
         // the first key that closes a menu.
         app.close_menu();
-        if !app.state.config.binding_errors.is_empty() {
-            let msg = format!(
-                "Fix these key bindings in git config or gitu's config file:\n{}",
-                app.state.config.binding_errors.join("\n")
-            );
-            app.display_error(msg);
-        }
+        app.display_binding_errors();
         app.state.file_watcher = app.init_file_watcher()?;
         Ok(app)
+    }
+
+    fn display_binding_errors(&mut self) {
+        if !self.state.config.binding_errors.is_empty() {
+            let msg = format!(
+                "Fix these key bindings in git config or gitu's config file:\n{}",
+                self.state.config.binding_errors.join("\n")
+            );
+            self.display_error(msg);
+        }
     }
 
     fn init_file_watcher(&mut self) -> Res<Option<FileWatcher>> {
@@ -675,6 +677,8 @@ impl App {
     /// Resolve the config again from git config with the features currently in force. A config
     /// that fails to resolve is reported, and the one in force kept. The feature keys become the
     /// new config's: in read-only mode, where keys set in-session are not saved, they are lost.
+    /// Settings acted on once rather than read where used (read-only, the file watcher, binding
+    /// errors) are acted on again; mouse capture follows the config on the next update.
     pub(crate) fn reload_config(&mut self) {
         if !self.state.config.general.diff_renderer.options.is_set() {
             return;
@@ -690,9 +694,29 @@ impl App {
                 for screen in &mut self.state.screens {
                     screen.config = Arc::clone(&config);
                 }
-                self.state.config = config;
+                let before = std::mem::replace(&mut self.state.config, config);
+                self.follow_config_from(&before);
             }
             Err(error) => self.display_error(error.to_string()),
+        }
+    }
+
+    /// Act on the settings of the config in force that differ from `before`'s and that are acted
+    /// on once rather than read where used.
+    fn follow_config_from(&mut self, before: &Config) {
+        let read_only = is_read_only(self.state.repo.as_deref(), &self.state.config);
+        self.state.read_only = read_only;
+        self.state.prompt.set_history_read_only(read_only);
+        if self.state.config.general.refresh_on_file_change.enabled
+            != before.general.refresh_on_file_change.enabled
+        {
+            match self.init_file_watcher() {
+                Ok(watcher) => self.state.file_watcher = watcher,
+                Err(error) => self.display_error(error.to_string()),
+            }
+        }
+        if self.state.config.binding_errors != before.binding_errors {
+            self.display_binding_errors();
         }
     }
 
@@ -1820,6 +1844,11 @@ fn overlay(features: &[String], theme: Option<&str>) -> Rc<[String]> {
         .cloned()
         .chain(theme.map(str::to_owned))
         .collect()
+}
+
+/// Whether gitu leaves `repo` as it finds it. Outside a repository there is nothing to leave.
+fn is_read_only(repo: Option<&Repository>, config: &Config) -> bool {
+    repo.is_some_and(|repo| config.general.read_only.is_on(repo))
 }
 
 fn get_prompt_result(params: &PromptParams, app: &mut App) -> Res<String> {

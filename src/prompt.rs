@@ -65,6 +65,10 @@ impl Prompt {
         }
     }
 
+    pub(crate) fn set_history_read_only(&mut self, read_only: bool) {
+        self.history_read_only = read_only;
+    }
+
     pub(crate) fn set(&mut self, data: PromptData) {
         self.data = Some(data);
         self.state.focused = true;
