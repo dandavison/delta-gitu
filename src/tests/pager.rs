@@ -1967,6 +1967,21 @@ fn a_folded_file_shows_its_stat_row_whatever_drew_it() {
     assert!(buffer.contains("longer_b.rs | 3 +++"), "{buffer}");
 }
 
+/// A binary file's stat row says `Bin`, as git's does, rather than counting no lines changed.
+#[test]
+fn a_binary_files_stat_row_says_bin() {
+    let mut ctx = setup_clone!();
+    commit(&ctx.dir, "a.rs", "keep\nold\n");
+    fs::write(ctx.dir.join("a.rs"), "keep\nnew\n").unwrap();
+    fs::write(ctx.dir.join("image.png"), b"\x89PNG\0\x01\x02").unwrap();
+    run(&ctx.dir, &["git", "add", "--intent-to-add", "image.png"]);
+
+    let buffer = folded_to_stat_rows(&mut ctx);
+
+    assert!(buffer.contains("a.rs      |   2 +-"), "{buffer}");
+    assert!(buffer.contains("image.png | Bin"), "{buffer}");
+}
+
 /// The stat row heads the file unfolded too, in place of the renderer's header.
 #[test]
 fn an_unfolded_file_is_headed_by_its_stat_row() {

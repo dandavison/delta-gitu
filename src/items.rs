@@ -340,6 +340,8 @@ struct FileStat {
     label: Option<(String, Style)>,
     added: usize,
     removed: usize,
+    /// Drawn as git draws a binary file, `Bin`, without git's sizes, which the patch does not have.
+    binary: bool,
 }
 
 impl FileStat {
@@ -361,6 +363,7 @@ impl FileStat {
             label: None,
             added: lines().filter(|line| line.starts_with('+')).count(),
             removed: lines().filter(|line| line.starts_with('-')).count(),
+            binary: header.binary,
         }
     }
 
@@ -391,9 +394,16 @@ impl StatLayout {
     fn of<'a>(stats: impl Iterator<Item = &'a FileStat> + Clone, width: usize) -> Option<Self> {
         let largest = stats.clone().map(FileStat::changed).max()?;
         let longest = stats
+            .clone()
             .map(|stat| stat.name.chars().count() + stat.label_width())
             .max()?;
         let count_width = largest.to_string().len();
+        // git widens the count column to fit `Bin`.
+        let count_width = if stats.clone().any(|stat| stat.binary) {
+            count_width.max(3)
+        } else {
+            count_width
+        };
         let (width, fixed) = (width as isize, count_width as isize + 6);
         let (mut name_width, mut bar_width) = (longest as isize, largest as isize);
         if name_width + fixed + bar_width > width {
@@ -430,6 +440,13 @@ impl StatLayout {
         if let Some((label, style)) = &stat.label {
             row.push((" ".to_owned(), Style::new()));
             row.push((label.clone(), *style));
+        }
+        if stat.binary {
+            row.push((
+                format!(" | {:>count_width$}", "Bin", count_width = self.count_width),
+                Style::new(),
+            ));
+            return row;
         }
         row.extend([
             (

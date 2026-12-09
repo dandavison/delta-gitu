@@ -52,6 +52,8 @@ pub struct DiffHeader {
     /// Whether the paths on the `diff --git` line have no prefixes such as
     /// `a/`, as with `diff.noprefix`.
     pub lacks_prefixes: bool,
+    /// Whether git says `Binary files ... differ` in place of hunks.
+    pub binary: bool,
 }
 
 impl FilePath {
@@ -414,7 +416,8 @@ impl<'a> Parser<'a> {
             self.consume_until_after(Self::newline_or_eof)?;
         }
 
-        if self.peek("Binary files ") {
+        let binary = self.peek("Binary files ");
+        if binary {
             self.consume_until_after(Self::newline_or_eof)?;
         }
 
@@ -432,6 +435,7 @@ impl<'a> Parser<'a> {
             new_file,
             status: diff_type,
             lacks_prefixes,
+            binary,
         })
     }
 
@@ -447,6 +451,7 @@ impl<'a> Parser<'a> {
             new_file: file,
             status: Status::Unmerged,
             lacks_prefixes: false,
+            binary: false,
         })
     }
 
