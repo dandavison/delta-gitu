@@ -331,8 +331,8 @@ impl TestCell {
     }
 }
 
-/// An image a frame drew, in place of the sixel a terminal is sent: its top left cell, and which
-/// of its rows of cells it drew.
+/// An image drawn, in place of the sixel a terminal is sent: its top left cell, and which of its
+/// rows of cells it drew.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TestImage {
     pub x: u16,
@@ -343,8 +343,11 @@ pub struct TestImage {
 
 pub struct TestBuffer {
     pub cells: Vec<TestCell>,
-    /// The images the last frame drew.
+    /// The images on screen. As on a terminal, text written on a row of an image, right of its
+    /// left edge, erases it.
     pub images: Vec<TestImage>,
+    /// The images the last frame sent.
+    pub sent_images: Vec<TestImage>,
     pub width: u16,
     pub height: u16,
     cursor: (u16, u16),
@@ -365,6 +368,7 @@ impl TestBuffer {
         TestBuffer {
             cells: vec![TestCell::default(); width as usize * height as usize],
             images: vec![],
+            sent_images: vec![],
             width,
             height,
             cursor: (0, 0),
@@ -390,6 +394,7 @@ impl TestBuffer {
 
     fn clear(&mut self) {
         self.cells.fill(TestCell::default());
+        self.images.clear();
     }
 
     fn cell_mut(&mut self, x: u16, y: u16) -> Option<&mut TestCell> {
@@ -410,6 +415,8 @@ impl TestBuffer {
                 continue;
             }
 
+            self.images
+                .retain(|image| !(x >= image.x && (image.y..image.y + image.rows).contains(&y)));
             let link = self.link.clone();
             if let Some(cell) = self.cell_mut(x, y) {
                 *cell = TestCell::default();
@@ -506,7 +513,7 @@ impl TermBackend {
                         .sixel(placement.first_row, placement.rows)
                         .map_err(|e| Error::Term(io::Error::other(e)))?;
                 }
-                buffer.images = placements
+                buffer.sent_images = placements
                     .iter()
                     .map(|placement| TestImage {
                         x: placement.x,
@@ -515,6 +522,7 @@ impl TermBackend {
                         rows: placement.rows,
                     })
                     .collect();
+                buffer.images.extend(buffer.sent_images.iter().cloned());
                 Ok(())
             }
         }

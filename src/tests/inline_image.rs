@@ -21,6 +21,13 @@ fn images(ctx: &TestContext) -> Vec<TestImage> {
     buffer.images.clone()
 }
 
+fn sent_images(ctx: &TestContext) -> Vec<TestImage> {
+    let TermBackend::Test { buffer, .. } = &ctx.term else {
+        unreachable!();
+    };
+    buffer.sent_images.clone()
+}
+
 /// The index of the first row of the screen containing `text`.
 fn row_of(screen: &str, text: &str) -> u16 {
     screen
@@ -122,6 +129,29 @@ fn an_image_scrolled_past_its_top_is_drawn_from_the_first_row_shown() {
         10,
         "{shown:?}\n{screen}"
     );
+}
+
+/// A frame that leaves an image where it was neither writes over it nor sends it again, so that
+/// it doesn't flash as the screen is redrawn, which it is many times a second while an agent's
+/// thread pulses.
+#[test]
+fn an_image_that_stays_put_is_not_drawn_again() {
+    let mut ctx = setup_clone!();
+    png(&ctx, "doc/pic.png", 100, 60);
+    ctx.config().general.inline_images = crate::config::InlineImages::Sixel;
+    let mut app = open(
+        &mut ctx,
+        "doc.md",
+        "# Doc\n\n![diagram](doc/pic.png)\nafter\n",
+    );
+    let shown = images(&ctx);
+    assert_eq!(shown.len(), 1);
+
+    ctx.update(&mut app, keys("/after<enter>"));
+
+    let screen = ctx.redact_buffer();
+    assert_eq!(images(&ctx), shown, "{screen}");
+    assert_eq!(sent_images(&ctx), vec![], "{screen}");
 }
 
 /// An image that can't be read is not drawn, and a row under its line says why.
