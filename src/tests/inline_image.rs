@@ -60,7 +60,7 @@ fn an_image_alone_on_its_line_is_drawn_below_it() {
     );
 
     let screen = ctx.redact_buffer();
-    let link = row_of(&screen, "![diagram]");
+    let link = row_of(&screen, "═════") + 2;
     assert_eq!(
         images(&ctx),
         vec![TestImage {
@@ -72,6 +72,32 @@ fn an_image_alone_on_its_line_is_drawn_below_it() {
         "{screen}"
     );
     assert_eq!(row_of(&screen, "after"), link + 4, "{screen}");
+}
+
+/// The line linking to an image that is drawn is blank: the image shows in place of its alt text
+/// and path. The line is still a row, so the cursor can stop on it.
+#[test]
+fn the_line_linking_to_a_drawn_image_is_blank() {
+    let mut ctx = setup_clone!();
+    png(&ctx, "pic.png", 100, 60);
+    ctx.config().general.inline_images = crate::config::InlineImages::Sixel;
+    let _app = open(&mut ctx, "doc.md", "# Doc\n\n![diagram](pic.png)\nafter\n");
+
+    let screen = ctx.redact_buffer();
+    assert!(!screen.contains("diagram"), "{screen}");
+    let after = row_of(&screen, "after");
+    assert_eq!(
+        images(&ctx),
+        vec![TestImage {
+            x: 1,
+            y: after - 3,
+            first_row: 0,
+            rows: 3,
+        }],
+        "{screen}"
+    );
+    let line = screen.lines().nth(usize::from(after - 4)).unwrap();
+    assert!(!line.chars().any(char::is_alphanumeric), "{screen}");
 }
 
 /// `inline-image-max-height` scales an image down to a percentage of the screen's height: a
@@ -89,7 +115,7 @@ fn an_image_is_no_higher_than_inline_image_max_height() {
     );
 
     let screen = ctx.redact_buffer();
-    let link = row_of(&screen, "![tall]");
+    let link = row_of(&screen, "═════") + 2;
     assert_eq!(
         images(&ctx),
         vec![TestImage {
@@ -131,7 +157,7 @@ fn an_image_at_the_foot_of_the_screen_is_cut_off() {
     );
 
     let screen = ctx.redact_buffer();
-    let link = row_of(&screen, "![tall]");
+    let link = row_of(&screen, "line 12") + 1;
     let last_row = ctx.size.1 - 1;
     assert!(link + 1 < last_row, "{screen}");
     assert_eq!(
