@@ -669,6 +669,7 @@ pub(crate) fn rendered_file_hunk_items(
                         line_range,
                         line_indices,
                         record_columns: line.record_columns.clone(),
+                        heading: false,
                     },
                     rendered: Some(Rc::new(rendered_spans(line))),
                     ..Default::default()
@@ -920,6 +921,7 @@ fn rendered_diff_items_with_markdown(
                         line_range,
                         line_indices,
                         record_columns: line.record_columns.clone(),
+                        heading: false,
                     },
                     rendered: Some(Rc::new(rendered_spans(line))),
                     ..Default::default()
@@ -1017,6 +1019,7 @@ fn rendered_diff_items_with_markdown(
                     line_range,
                     line_indices,
                     record_columns: line.record_columns.clone(),
+                    heading: false,
                 },
                 rendered: Some(Rc::new(rendered_spans(line))),
                 ..Default::default()
@@ -1157,6 +1160,71 @@ fn split_at_name(
     let below = rows.split_off(at + 1);
     let anchor = rows.pop();
     (rows, anchor, below)
+}
+
+/// Nest the rows of a markdown file shown whole (as the one hunk of `diff`) under its headings, so
+/// that each heading folds the rows up to the next heading of its level or higher. Only ATX
+/// headings (`# …`) count; setext headings (text underlined with `===` or `---`) do not fold.
+pub(crate) fn nest_under_markdown_headings(items: Vec<Item>, diff: &Diff) -> Vec<Item> {
+    if diff.file_diffs.first().is_none_or(|f| f.hunks.is_empty()) {
+        return items;
+    }
+    let levels = markdown_heading_levels(diff.hunk_content(0, 0).lines().map(|l| &l[1..]));
+    let path = crate::pr::file_path(diff, 0);
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    let mut open: Vec<usize> = vec![];
+    items
+        .into_iter()
+        .map(|mut item| {
+            if let ItemData::HunkLine {
+                line_i, heading, ..
+            } = &mut item.data
+                && let Some((level, text)) = levels.get(*line_i).copied().flatten()
+            {
+                while open.last().is_some_and(|&open| open >= level) {
+                    open.pop();
+                }
+                *heading = true;
+                item.depth += open.len();
+                let earlier = seen.entry(text).or_default();
+                item.id = hash(("markdown heading", &path, text, *earlier));
+                *earlier += 1;
+                open.push(level);
+            } else {
+                item.depth += open.len();
+            }
+            item
+        })
+        .collect()
+}
+
+/// The level and text of each of `lines` that is an ATX heading outside a fenced code block.
+fn markdown_heading_levels<'a>(
+    lines: impl Iterator<Item = &'a str>,
+) -> Vec<Option<(usize, &'a str)>> {
+    let mut fence: Option<&str> = None;
+    lines
+        .map(|line| {
+            let indent = line.len() - line.trim_start_matches(' ').len();
+            if indent > 3 {
+                return None;
+            }
+            let line = line.trim_start_matches(' ');
+            if let Some(mark) = ["```", "~~~"].into_iter().find(|f| line.starts_with(f))
+                && fence.is_none_or(|open| open == mark)
+            {
+                fence = if fence.is_some() { None } else { Some(mark) };
+                return None;
+            }
+            if fence.is_some() {
+                return None;
+            }
+            let level = line.len() - line.trim_start_matches('#').len();
+            let rest = &line[level..];
+            ((1..=6).contains(&level) && (rest.is_empty() || rest.starts_with([' ', '\t'])))
+                .then_some((level, line))
+        })
+        .collect()
 }
 
 /// Colored text as one row per line, keeping the colors it arrived with. For

@@ -766,6 +766,13 @@ fn built(
                 } else {
                     drawn
                 };
+                let drawn = if *whole_file
+                    && crate::diff_renderer::is_markdown_path(&crate::pr::file_path(&diff, 0))
+                {
+                    items::nest_under_markdown_headings(drawn, &diff)
+                } else {
+                    drawn
+                };
                 let drawn = match images_in {
                     // An empty file has no hunk, and no images.
                     Some(dir) if diff.file_diffs.first().is_some_and(|f| !f.hunks.is_empty()) => {

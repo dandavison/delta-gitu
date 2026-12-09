@@ -43,6 +43,9 @@ pub(crate) enum ItemData {
         /// The columns the renderer starts the row's lines at, as its OSC 1717 records say: a
         /// side-by-side row's right column starts at one past 0.
         record_columns: Vec<usize>,
+        /// Whether the line is a heading of a markdown file shown whole, which folds the rows of
+        /// its section.
+        heading: bool,
     },
     Stash {
         message: String,
@@ -164,6 +167,7 @@ impl ItemData {
                 | ItemData::Commit { .. }
                 | ItemData::RebaseTodo { .. }
                 | ItemData::ReviewThread { .. }
+                | ItemData::HunkLine { heading: true, .. }
         )
     }
 

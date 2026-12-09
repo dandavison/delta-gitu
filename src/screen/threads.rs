@@ -164,15 +164,16 @@ pub(crate) fn with_threads(
     let mut path_of: HashMap<(usize, usize), Option<String>> = HashMap::new();
     let mut unstaged_paths: HashSet<String> = HashSet::new();
     let mut hunk_lines: HashMap<(usize, usize, usize), NumberedLines> = HashMap::new();
-    // The hunk (by diff pointer, file and hunk index) and line depth of each line row (including
-    // wrapped continuation rows) a thread can go under.
+    // The hunk (by diff pointer, file and hunk index) of each line row (including wrapped
+    // continuation rows) a thread can go under, and the depth of a thread there.
     let mut hunk_of: HashMap<usize, ((usize, usize, usize), usize)> = HashMap::new();
     // Where the right column starts in each hunk the renderer draws side by side: the first column
     // past 0 that a record of one of its rows starts at. A hunk with none is drawn unified.
     let mut split: HashMap<(usize, usize, usize), usize> = HashMap::new();
-    /// A line's row: its depth, its lines and its hunk.
+    /// A line's row: its depth, whether it is a heading, its lines and its hunk.
     struct LineRow {
         depth: usize,
+        heading: bool,
         keys: Vec<(String, Side, u32)>,
         commit: Option<String>,
         hunk: (usize, usize, usize),
@@ -217,7 +218,7 @@ pub(crate) fn with_threads(
                     lines.insert(key.clone(), i);
                 }
             }
-            hunk_of.insert(i, (line.hunk, line.depth));
+            hunk_of.insert(i, (line.hunk, line.depth + usize::from(line.heading)));
             continue;
         }
         last_line = None;
@@ -279,6 +280,7 @@ pub(crate) fn with_threads(
                 hunk_i,
                 line_indices,
                 record_columns,
+                heading,
                 ..
             } => {
                 let hunk = (diff_ptr, *file_i, *hunk_i);
@@ -306,9 +308,11 @@ pub(crate) fn with_threads(
                         keys.push((path.clone(), side, n));
                     }
                 }
-                hunk_of.insert(i, (hunk, item.depth));
+                // A thread on a heading goes inside its section, so that it folds with it.
+                hunk_of.insert(i, (hunk, item.depth + usize::from(*heading)));
                 last_line = Some(LineRow {
                     depth: item.depth,
+                    heading: *heading,
                     keys,
                     commit: line_commit,
                     hunk,

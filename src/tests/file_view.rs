@@ -1320,3 +1320,103 @@ fn toggling_line_numbers_in_file_view_after_disabling_in_diff_view_turns_them_on
         "expected line numbers after pressing L in file view:\n{screen}"
     );
 }
+
+/// A markdown file with a nested heading, inline code, a heading in a code block, and text before
+/// its first heading.
+const OUTLINE: &str =
+    "intro\n# One\nalpha\n## One sub\n`beta`\n```\n# not a heading\n```\n# Two\ngamma\n";
+
+/// `tab` on a markdown heading in the file view folds the rows up to the next heading of its
+/// level or higher, including its subheadings, and unfolds them again.
+fn assert_markdown_heading_folds(ctx: &mut TestContext, app: &mut crate::app::App) {
+    ctx.update(app, keys(".notes<enter>/One<enter>"));
+    assert!(cursor_row(ctx).contains("One"), "{}", ctx.redact_buffer());
+
+    ctx.update(app, keys("<tab>"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("intro"), "{screen}");
+    assert!(screen.contains("One"), "{screen}");
+    assert!(!screen.contains("alpha"), "{screen}");
+    assert!(!screen.contains("One sub"), "{screen}");
+    assert!(!screen.contains("beta"), "{screen}");
+    assert!(!screen.contains("not a heading"), "{screen}");
+    assert!(screen.contains("Two"), "{screen}");
+    assert!(screen.contains("gamma"), "{screen}");
+
+    ctx.update(app, keys("<tab>"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("alpha"), "{screen}");
+    assert!(screen.contains("beta"), "{screen}");
+}
+
+#[test]
+fn markdown_headings_fold_in_the_file_view() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    commit(&ctx.dir, "notes.md", OUTLINE);
+    let mut app = init_app(&mut ctx);
+    assert_markdown_heading_folds(&mut ctx, &mut app);
+}
+
+#[test]
+fn rendered_markdown_headings_fold_in_the_file_view() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    commit(&ctx.dir, "notes.md", OUTLINE);
+    ctx.config().general.markdown_renderer = super::markdown::fake_markdown_renderer();
+    let mut app = init_app(&mut ctx);
+    assert_markdown_heading_folds(&mut ctx, &mut app);
+    assert!(ctx.redact_buffer().contains("═════"));
+}
+
+/// A subheading folds only its own rows.
+#[test]
+fn a_markdown_subheading_folds_only_its_rows() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    commit(&ctx.dir, "notes.md", OUTLINE);
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(&mut app, keys(".notes<enter>/One sub<enter><tab>"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("alpha"), "{screen}");
+    assert!(screen.contains("One sub"), "{screen}");
+    assert!(!screen.contains("beta"), "{screen}");
+    assert!(!screen.contains("not a heading"), "{screen}");
+    assert!(screen.contains("Two"), "{screen}");
+}
+
+/// Comments on a heading and on a line under it fold with the heading, and leave the next
+/// section shown.
+#[test]
+fn comments_in_a_markdown_section_fold_with_it() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    commit(&ctx.dir, "notes.md", OUTLINE);
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(
+        &mut app,
+        keys(".notes<enter>/alpha<enter>ion alpha<ctrl+s>/One<enter>N"),
+    );
+    ctx.update(&mut app, keys("ion heading<ctrl+s><tab>"));
+    let screen = ctx.redact_buffer();
+    assert!(cursor_row(&ctx).contains("One"), "{screen}");
+    assert!(!screen.contains("on heading"), "{screen}");
+    assert!(!screen.contains("on alpha"), "{screen}");
+    assert!(screen.contains("Two"), "{screen}");
+    assert!(screen.contains("gamma"), "{screen}");
+}
+
+/// A heading in a file that is not markdown does not fold.
+#[test]
+fn headings_fold_only_in_markdown_files() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    commit(&ctx.dir, "notes.txt", OUTLINE);
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(&mut app, keys(".notes<enter>/One<enter><tab>"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("alpha"), "{screen}");
+}
