@@ -149,6 +149,8 @@ pub struct CrosstermWriter<W = Stdout> {
     buf: Vec<u8>,
     last_style: Option<EffectiveStyle>,
     cursor: Option<(u16, u16)>,
+    /// The images on screen, as far as gitu knows: those it drew, until the screen is cleared.
+    images: Vec<crate::inline_image::Placement>,
 }
 
 impl<W: Write> CrosstermWriter<W> {
@@ -158,6 +160,7 @@ impl<W: Write> CrosstermWriter<W> {
             buf: Vec::with_capacity(64 * 1024),
             last_style: None,
             cursor: None,
+            images: vec![],
         }
     }
 
@@ -228,10 +231,12 @@ impl<W: Write> CrosstermWriter<W> {
     fn clear(&mut self) -> io::Result<()> {
         crossterm::queue!(&mut self.buf, Clear(ClearType::All))?;
         self.cursor = None;
+        self.images.clear();
         Ok(())
     }
 
     fn queue_setup_sequences(&mut self, mouse_support: bool, in_tmux: bool) -> io::Result<()> {
+        self.images.clear();
         self.buf.queue(EnterAlternateScreen)?;
         self.buf.queue(cursor::Hide)?;
         if mouse_support {
@@ -257,6 +262,7 @@ impl<W: Write> CrosstermWriter<W> {
         leave_alt_screen: bool,
         in_tmux: bool,
     ) -> io::Result<()> {
+        self.images.clear();
         if mouse_support {
             self.buf.queue(DisableMouseCapture)?;
         }
@@ -348,6 +354,8 @@ pub struct TestBuffer {
     pub images: Vec<TestImage>,
     /// The images the last frame sent.
     pub sent_images: Vec<TestImage>,
+    /// The images on screen, as far as gitu knows (see [`CrosstermWriter`]'s).
+    drawn_images: Vec<crate::inline_image::Placement>,
     pub width: u16,
     pub height: u16,
     cursor: (u16, u16),
@@ -369,6 +377,7 @@ impl TestBuffer {
             cells: vec![TestCell::default(); width as usize * height as usize],
             images: vec![],
             sent_images: vec![],
+            drawn_images: vec![],
             width,
             height,
             cursor: (0, 0),
@@ -395,6 +404,7 @@ impl TestBuffer {
     fn clear(&mut self) {
         self.cells.fill(TestCell::default());
         self.images.clear();
+        self.drawn_images.clear();
     }
 
     fn cell_mut(&mut self, x: u16, y: u16) -> Option<&mut TestCell> {
@@ -488,44 +498,58 @@ impl TermBackend {
         }
     }
 
-    /// Draw each of `placements`, the images of the frame, over the text drawn.
+    fn drawn_images(&mut self) -> &mut Vec<crate::inline_image::Placement> {
+        match self {
+            TermBackend::Crossterm(t) => &mut t.images,
+            TermBackend::Test { buffer, .. } => &mut buffer.drawn_images,
+        }
+    }
+
+    /// Which of `placements`, the images of a frame, are where the last frame drew them.
+    pub(crate) fn kept_images(
+        &mut self,
+        placements: &[crate::inline_image::Placement],
+    ) -> Vec<bool> {
+        let drawn = self.drawn_images();
+        placements
+            .iter()
+            .map(|placement| drawn.contains(placement))
+            .collect()
+    }
+
+    /// Draw each of `placements`, the images of the frame, over the text drawn, but those `kept`
+    /// from the last frame.
     pub(crate) fn queue_images(
         &mut self,
         placements: &[crate::inline_image::Placement],
+        kept: &[bool],
     ) -> Res<()> {
-        match self {
-            TermBackend::Crossterm(t) => {
-                for placement in placements {
-                    let sixel = placement
-                        .image
-                        .sixel(placement.first_row, placement.rows)
-                        .map_err(|e| Error::Term(io::Error::other(e)))?;
+        let mut sent = vec![];
+        for (placement, _) in placements.iter().zip(kept).filter(|&(_, &kept)| !kept) {
+            let sixel = placement
+                .image
+                .sixel(placement.first_row, placement.rows)
+                .map_err(|e| Error::Term(io::Error::other(e)))?;
+            match self {
+                TermBackend::Crossterm(t) => {
                     t.move_cursor(placement.x, placement.y)
                         .map_err(Error::Term)?;
                     t.raw(sixel.as_bytes());
                 }
-                Ok(())
-            }
-            TermBackend::Test { buffer, .. } => {
-                for placement in placements {
-                    placement
-                        .image
-                        .sixel(placement.first_row, placement.rows)
-                        .map_err(|e| Error::Term(io::Error::other(e)))?;
-                }
-                buffer.sent_images = placements
-                    .iter()
-                    .map(|placement| TestImage {
-                        x: placement.x,
-                        y: placement.y,
-                        first_row: placement.first_row,
-                        rows: placement.rows,
-                    })
-                    .collect();
-                buffer.images.extend(buffer.sent_images.iter().cloned());
-                Ok(())
+                TermBackend::Test { .. } => sent.push(TestImage {
+                    x: placement.x,
+                    y: placement.y,
+                    first_row: placement.first_row,
+                    rows: placement.rows,
+                }),
             }
         }
+        if let TermBackend::Test { buffer, .. } = self {
+            buffer.images.extend(sent.iter().cloned());
+            buffer.sent_images = sent;
+        }
+        *self.drawn_images() = placements.to_vec();
+        Ok(())
     }
 
     pub(crate) fn begin_sync_update(&mut self) {

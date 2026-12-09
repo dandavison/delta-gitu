@@ -252,12 +252,21 @@ pub(crate) fn with_images(
 }
 
 /// Where an image is drawn on screen: its top left cell, and which of its rows.
+#[derive(Clone)]
 pub(crate) struct Placement {
     pub(crate) image: Rc<Image>,
     pub(crate) x: u16,
     pub(crate) y: u16,
     pub(crate) first_row: u16,
     pub(crate) rows: u16,
+}
+
+impl PartialEq for Placement {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.image, &other.image)
+            && (self.x, self.y, self.first_row, self.rows)
+                == (other.x, other.y, other.first_row, other.rows)
+    }
 }
 
 /// Where the images among `rows`, rows of the screen by how far from its top, are drawn,

@@ -82,17 +82,25 @@ pub(crate) fn ui(term: &mut TermBackend, state: &mut State) -> Res<()> {
     let mut items = computed.iter().collect::<Vec<_>>();
     items.sort_by_key(|item| [item.pos[1], item.pos[0]]);
 
+    // Images are drawn after the text, and never on the terminal's last row, where drawing one
+    // would scroll the terminal. One drawn where the last frame drew it is left there: the text
+    // is not written over it, which would erase it, and it is not sent again.
+    let screen = state.screens.last().unwrap();
+    let bottom = rows.min(size.1.saturating_sub(1));
+    let placements = crate::inline_image::placements(screen.image_rows(), bottom);
+    let kept = term.kept_images(&placements);
+    let covered = Covered(
+        placements
+            .iter()
+            .zip(&kept)
+            .filter(|&(_, &kept)| kept)
+            .map(|(placement, _)| (placement.y..placement.y + placement.rows, placement.x))
+            .collect(),
+    );
+
     term.begin_sync_update();
-    let res = print_spans(term, size, items, &highlight).and_then(|()| {
-        // Drawn after the text, which writes over them, and never on the terminal's last row,
-        // where drawing one would scroll the terminal.
-        let screen = state.screens.last().unwrap();
-        let bottom = rows.min(size.1.saturating_sub(1));
-        term.queue_images(&crate::inline_image::placements(
-            screen.image_rows(),
-            bottom,
-        ))
-    });
+    let res = print_spans(term, size, items, &highlight, &covered)
+        .and_then(|()| term.queue_images(&placements, &kept));
     term.end_sync_update();
     res?;
 
@@ -403,11 +411,26 @@ pub(crate) fn repeat_chars(layout: &mut UiTree, count: usize, chars: &'static st
     });
 }
 
+/// The cells of images left on screen, which text isn't written over: rows, and the column they
+/// start at.
+struct Covered(Vec<(Range<u16>, u16)>);
+
+impl Covered {
+    /// How much of `width` cells from `x` on row `y` can be written, stopping at an image.
+    fn writable(&self, x: u16, y: u16, width: u16) -> u16 {
+        self.0
+            .iter()
+            .filter(|(rows, _)| rows.contains(&y))
+            .fold(width, |width, &(_, from)| width.min(from.saturating_sub(x)))
+    }
+}
+
 fn print_spans(
     term: &mut TermBackend,
     size: (u16, u16),
     items: Vec<LayoutItem<Payload<'_, Span<'_>, Style>, u16>>,
     highlight: &Highlight,
+    covered: &Covered,
 ) -> Result<(), Error> {
     let mut at = [0, 0];
     let mut bg = Style::new();
@@ -420,13 +443,15 @@ fn print_spans(
             size: item_size,
         } = item;
 
-        blank_until(term, &mut at, [0, pos[1]], size.0, bg, bg_end)?;
+        blank_until(term, &mut at, [0, pos[1]], size.0, bg, bg_end, covered)?;
 
         match data {
             Payload::Leaf(span) => {
-                blank_until(term, &mut at, pos, size.0, bg, bg_end)?;
-                term.queue_move_cursor(pos[0], pos[1])?;
-                print_span(term, span, highlight.within(index), highlight.style)?;
+                blank_until(term, &mut at, pos, size.0, bg, bg_end, covered)?;
+                if covered.writable(pos[0], pos[1], item_size[0]) == item_size[0] {
+                    term.queue_move_cursor(pos[0], pos[1])?;
+                    print_span(term, span, highlight.within(index), highlight.style)?;
+                }
 
                 at[0] = pos[0].saturating_add(item_size[0]);
             }
@@ -436,7 +461,7 @@ fn print_spans(
             }
         }
     }
-    blank_until(term, &mut at, [0, size.1], size.0, bg, bg_end)?;
+    blank_until(term, &mut at, [0, size.1], size.0, bg, bg_end, covered)?;
     Ok(())
 }
 
@@ -482,15 +507,19 @@ fn blank_until(
     width: u16,
     bg: Style,
     bg_end: u16,
+    covered: &Covered,
 ) -> Res<()> {
     let row_bg = |y| if y < bg_end { bg } else { Style::new() };
+    let writable = |at: [u16; 2], width: u16| covered.writable(at[0], at[1], width);
 
     while at[1] < to[1] {
-        queue_blanks(term, *at, width.saturating_sub(at[0]), &row_bg(at[1]))?;
+        let width = writable(*at, width.saturating_sub(at[0]));
+        queue_blanks(term, *at, width, &row_bg(at[1]))?;
         *at = [0, at[1] + 1];
     }
 
-    queue_blanks(term, *at, to[0].saturating_sub(at[0]), &row_bg(at[1]))?;
+    let width = writable(*at, to[0].saturating_sub(at[0]));
+    queue_blanks(term, *at, width, &row_bg(at[1]))?;
     at[0] = at[0].max(to[0]);
 
     Ok(())
