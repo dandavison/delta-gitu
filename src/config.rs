@@ -131,6 +131,9 @@ pub struct GeneralConfig {
     /// How a markdown file's images are drawn in the file view: not at all, or as sixel graphics.
     #[serde(default)]
     pub inline_images: InlineImages,
+    /// The most of the screen's height an image takes, as a percentage, such as `50%`.
+    #[serde(default)]
+    pub inline_image_max_height: String,
     /// Blank lines above the PR summary at the top of a PR screen.
     #[serde(default)]
     pub pr_summary_top_margin: usize,

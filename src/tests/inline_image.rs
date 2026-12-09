@@ -74,6 +74,48 @@ fn an_image_alone_on_its_line_is_drawn_below_it() {
     assert_eq!(row_of(&screen, "after"), link + 4, "{screen}");
 }
 
+/// `inline-image-max-height` scales an image down to a percentage of the screen's height: a
+/// quarter of 20 rows is 5.
+#[test]
+fn an_image_is_no_higher_than_inline_image_max_height() {
+    let mut ctx = setup_clone!();
+    png(&ctx, "doc/tall.png", 100, 200);
+    ctx.config().general.inline_images = crate::config::InlineImages::Sixel;
+    ctx.config().general.inline_image_max_height = "25%".to_owned();
+    let _app = open(
+        &mut ctx,
+        "doc.md",
+        "# Doc\n\n![tall](doc/tall.png)\nafter\n",
+    );
+
+    let screen = ctx.redact_buffer();
+    let link = row_of(&screen, "![tall]");
+    assert_eq!(
+        images(&ctx),
+        vec![TestImage {
+            x: 1,
+            y: link + 1,
+            first_row: 0,
+            rows: 5,
+        }],
+        "{screen}"
+    );
+}
+
+/// An `inline-image-max-height` that isn't a percentage is refused.
+#[test]
+fn an_inline_image_max_height_that_is_not_a_percentage_is_refused() {
+    let mut ctx = setup_clone!();
+    png(&ctx, "doc/pic.png", 100, 60);
+    ctx.config().general.inline_images = crate::config::InlineImages::Sixel;
+    ctx.config().general.inline_image_max_height = "5".to_owned();
+    let _app = open(&mut ctx, "doc.md", "# Doc\n\n![pic](doc/pic.png)\nafter\n");
+
+    let screen = ctx.redact_buffer();
+    assert!(images(&ctx).is_empty(), "{screen}");
+    assert!(screen.contains("inline-image-max-height"), "{screen}");
+}
+
 /// An image the screen cuts off is drawn only as far as the screen goes, and never on the
 /// terminal's last row, where drawing it would scroll the terminal.
 #[test]
