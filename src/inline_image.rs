@@ -1,5 +1,5 @@
 //! A markdown file's images, drawn as sixel graphics in the file view, under the line that links
-//! to them alone (`![alt](path)`), in blank rows made for them.
+//! to them alone (`![alt](path)`), in blank rows made for them. The line itself is drawn blank.
 //!
 //! The screen is text, redrawn whole on each frame, which writes over the image's cells; so each
 //! frame draws each image again after the text, cut to the rows of it that are on screen.
@@ -225,6 +225,16 @@ pub(crate) fn with_images(
                     depth: depth + 1,
                     ..crate::items::error_row(config, format!("{link}: {e}"))
                 }],
+            };
+            // The image shows in place of its alt text and path; the line stays, blank, for the
+            // cursor to stop on.
+            let item = if below.iter().any(|row| row.image.is_some()) {
+                Item {
+                    rendered: Some(Rc::new(RenderedRow::new())),
+                    ..item
+                }
+            } else {
+                item
             };
             out.push(item);
             pending = Some((below, depth));
