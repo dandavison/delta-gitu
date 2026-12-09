@@ -204,7 +204,19 @@ pub(crate) fn with_images(
         ));
     };
     let cols = size.0.saturating_sub(2).max(1);
-    let rows = size.1.saturating_sub(2).max(1);
+    let max_height = &config.general.inline_image_max_height;
+    let percent = max_height
+        .strip_suffix('%')
+        .and_then(|n| n.trim().parse::<u32>().ok())
+        .filter(|&n| (1..=100).contains(&n))
+        .ok_or_else(|| {
+            crate::error::Error::LocalPr(format!(
+                "inline-image-max-height: '{max_height}' is not a percentage from 1% to 100%"
+            ))
+        })?;
+    let rows = ((u32::from(size.1) * percent / 100) as u16)
+        .min(size.1.saturating_sub(2))
+        .max(1);
 
     let mut out = Vec::with_capacity(items.len());
     // The rows to put after the line being drawn, and its depth.
