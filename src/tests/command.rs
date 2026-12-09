@@ -55,6 +55,32 @@ fn a_command_key_runs_the_command_on_the_file_under_the_cursor() {
     );
 }
 
+/// In the file view, `{file}` is the file open, and a command that rewrites it
+/// leaves the view showing what it wrote.
+#[test]
+fn a_command_key_in_the_file_view_runs_on_the_file_and_shows_what_it_wrote() {
+    let ctx = setup_clone!();
+    fs::write(ctx.dir.join("notes.md"), "old text\n").unwrap();
+    let mut ctx = with_command(ctx, "pull", "echo new text > {file}", 't');
+    let mut app = ctx.init_app();
+    ctx.update(&mut app, keys(".notes.md<enter>"));
+    assert!(
+        ctx.redact_buffer().contains("old text"),
+        "{}",
+        ctx.redact_buffer()
+    );
+
+    ctx.update(&mut app, keys("t"));
+
+    assert_eq!(
+        fs::read_to_string(ctx.dir.join("notes.md")).unwrap(),
+        "new text\n"
+    );
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("new text"), "{screen}");
+    assert!(!screen.contains("old text"), "{screen}");
+}
+
 /// A command asking for what is not under the cursor is not run, and says why.
 #[test]
 fn a_command_needing_a_commit_is_not_run_off_one() {
