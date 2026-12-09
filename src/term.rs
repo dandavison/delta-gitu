@@ -375,6 +375,8 @@ pub struct TestBuffer {
     pub busy: Arc<Mutex<Vec<String>>>,
     /// This terminal's count of [`TERMINAL_TURNS`].
     turns: Arc<Mutex<u64>>,
+    /// Whether the terminal sends mouse events rather than selecting text with the mouse.
+    pub mouse_captured: bool,
 }
 
 impl TestBuffer {
@@ -392,6 +394,7 @@ impl TestBuffer {
             frames: vec![],
             busy: Arc::new(Mutex::new(vec![])),
             turns: Arc::new(Mutex::new(0)),
+            mouse_captured: false,
         }
     }
 

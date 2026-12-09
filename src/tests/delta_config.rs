@@ -1,6 +1,7 @@
 //! The TUI's settings in delta's config, which change as the features in force do.
 
 use super::*;
+use crate::{cli::Args, term::TermBackend};
 
 /// `ctx`'s config resolved from git config holding `gitconfig`, as delta would resolve it.
 pub(super) fn with_delta_config(mut ctx: TestContext, gitconfig: &str) -> TestContext {
@@ -75,4 +76,101 @@ fn g_r_reloads_git_config() {
     let screen = ctx.redact_buffer();
     assert!(!screen.contains("Branch: main"), "{screen}");
     assert!(screen.contains("main"), "{screen}");
+}
+
+fn mouse_captured(ctx: &TestContext) -> bool {
+    let TermBackend::Test { buffer, .. } = &ctx.term else {
+        unreachable!();
+    };
+    buffer.mouse_captured
+}
+
+/// `m` turns on and off `mouse`, which turns on mouse support.
+const MOUSE: &str = "[delta]\n\
+                     \tfeature-key = mouse m\n\
+                     [delta \"mouse\"]\n\
+                     \tmouse-support = true\n";
+
+#[test]
+fn a_feature_turning_on_mouse_support_captures_the_mouse() {
+    let mut ctx = with_delta_config(setup_clone!(), MOUSE);
+    let mut app = ctx.init_app();
+    ctx.update(&mut app, keys(""));
+    assert!(!mouse_captured(&ctx));
+
+    ctx.update(&mut app, keys("m"));
+    assert!(mouse_captured(&ctx));
+
+    ctx.update(&mut app, keys("m"));
+    assert!(!mouse_captured(&ctx));
+}
+
+/// The terminal is given back without mouse capture, though mouse support was off at startup.
+#[test]
+fn the_mouse_captured_by_a_feature_turned_on_in_session_is_released_on_exit() {
+    let mut ctx = with_delta_config(setup_clone!(), MOUSE);
+    let mut app = ctx.init_app();
+    ctx.update(&mut app, keys("m"));
+    assert!(mouse_captured(&ctx));
+
+    let _ = crate::run_with_app(&mut app, &Args::default(), false, &mut ctx.term);
+
+    assert!(!mouse_captured(&ctx));
+}
+
+#[test]
+fn a_feature_turning_on_read_only_stops_writes() {
+    let mut ctx = with_delta_config(
+        setup_clone!(),
+        "[delta]\n\
+         \tfeature-key = ro w\n\
+         [delta \"ro\"]\n\
+         \tread-only = true\n",
+    );
+    run(&ctx.dir, &["touch", "new-file"]);
+    let mut app = ctx.init_app();
+
+    ctx.update(&mut app, keys("wjs"));
+
+    assert_eq!(
+        run(&ctx.dir, &["git", "status", "--porcelain"]),
+        "?? new-file\n"
+    );
+}
+
+#[test]
+fn a_feature_turning_off_refresh_on_file_change_stops_watching_files() {
+    let mut ctx = with_delta_config(
+        setup_clone!(),
+        "[delta]\n\
+         \tfeature-key = nowatch w\n\
+         [delta \"nowatch\"]\n\
+         \trefresh-on-file-change-enabled = false\n",
+    );
+    let mut app = ctx.init_app();
+    assert!(app.state.file_watcher.is_some());
+
+    ctx.update(&mut app, keys("w"));
+    assert!(app.state.file_watcher.is_none());
+
+    ctx.update(&mut app, keys("w"));
+    assert!(app.state.file_watcher.is_some());
+}
+
+#[test]
+fn a_feature_with_conflicting_bindings_says_so_when_turned_on() {
+    let mut ctx = with_delta_config(
+        setup_clone!(),
+        "[delta]\n\
+         \tfeature-key = clash w\n\
+         [delta \"clash\"]\n\
+         \tbind = root.stage -\n\
+         \tbind = root.unstage -\n",
+    );
+    let mut app = ctx.init_app();
+
+    ctx.update(&mut app, keys("w"));
+
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("Fix these key bindings"), "{screen}");
 }
