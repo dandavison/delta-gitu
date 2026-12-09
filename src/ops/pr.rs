@@ -2084,7 +2084,36 @@ fn file_of(target: &ItemData) -> Option<(&Rc<Diff>, usize)> {
 /// The line of a hunk or line to open on GitHub: a hunk's first change, or the
 /// line itself.
 fn line_of(target: &ItemData) -> Option<(Side, u32)> {
-    let (diff, file_i, hunk_i, line_i) = match target {
+    let (diff, file_i, hunk_i, line_i) = hunk_line_of(target)?;
+    let removed = diff
+        .hunk_content(file_i, hunk_i)
+        .lines()
+        .nth(line_i)
+        .is_some_and(|line| line.starts_with('-'));
+    Some(if removed {
+        (
+            Side::Old,
+            diff.hunk_line_old_file_num(file_i, hunk_i, line_i),
+        )
+    } else {
+        (
+            Side::New,
+            diff.hunk_line_new_file_num(file_i, hunk_i, line_i),
+        )
+    })
+}
+
+/// The text of the line [`line_of`] finds, without the diff's `+`, `-` or ` `.
+fn line_text_of(target: &ItemData) -> Option<String> {
+    let (diff, file_i, hunk_i, line_i) = hunk_line_of(target)?;
+    let content = diff.hunk_content(file_i, hunk_i);
+    let line = content.lines().nth(line_i)?;
+    Some(line.get(1..).unwrap_or_default().to_owned())
+}
+
+/// The hunk line [`line_of`] finds: its diff, file, hunk, and index in the hunk's content.
+fn hunk_line_of(target: &ItemData) -> Option<(&Rc<Diff>, usize, usize, usize)> {
+    Some(match target {
         ItemData::Hunk {
             diff,
             file_i,
@@ -2115,22 +2144,6 @@ fn line_of(target: &ItemData) -> Option<(Side, u32)> {
             (diff, *file_i, *hunk_i, added.unwrap_or(*line_i))
         }
         _ => return None,
-    };
-    let removed = diff
-        .hunk_content(file_i, hunk_i)
-        .lines()
-        .nth(line_i)
-        .is_some_and(|line| line.starts_with('-'));
-    Some(if removed {
-        (
-            Side::Old,
-            diff.hunk_line_old_file_num(file_i, hunk_i, line_i),
-        )
-    } else {
-        (
-            Side::New,
-            diff.hunk_line_new_file_num(file_i, hunk_i, line_i),
-        )
     })
 }
 
@@ -2150,9 +2163,19 @@ fn has_unstaged_changes(repo: &git2::Repository, path: &str) -> bool {
 /// Write a comment in a box in the diff: on a thread, a reply in it, whoever wrote its comments;
 /// on a diff line, a new comment on it. On the box, or anywhere while it holds text, go back to it,
 /// rather than lose what was written. `e` edits a comment (see [`EditComment`]).
-pub(crate) struct WriteComment;
+///
+/// With `with_line_text`, a new comment on a line starts with the line's text, for the user to
+/// edit into what the line should say; it is offered only on a line.
+pub(crate) struct WriteComment {
+    pub(crate) with_line_text: bool,
+}
 impl OpTrait for WriteComment {
     fn get_action(&self, target: &ItemData) -> Option<Action> {
+        let line_text = if self.with_line_text {
+            Some(line_text_of(target)?)
+        } else {
+            None
+        };
         let new_target = match target {
             ItemData::ReviewThread { thread_id, .. }
             | ItemData::ReviewComment { thread_id, .. } => Some(EditorTarget::Reply {
@@ -2256,10 +2279,13 @@ impl OpTrait for WriteComment {
                 }
             }
             confirm_finished_pr(app, term, &pr)?;
+            let original = line_text.clone().unwrap_or_default();
+            let mut text = TextArea::default();
+            text.insert_str(&original);
             *pr.editor.borrow_mut() = Some(CommentEditor {
                 target,
-                text: TextArea::default(),
-                original: String::new(),
+                text,
+                original,
                 width: 0,
             });
             show_editor(app);
@@ -2272,7 +2298,11 @@ impl OpTrait for WriteComment {
     }
 
     fn display(&self, _state: &State) -> String {
-        "Write a comment".into()
+        if self.with_line_text {
+            "Write a comment starting with the line's text".into()
+        } else {
+            "Write a comment".into()
+        }
     }
 }
 

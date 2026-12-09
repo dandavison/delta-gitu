@@ -383,6 +383,9 @@ root.blame = ["B"]
 root.toggle_viewed = ["x"]
 root.show_on_github = ["o"]
 root.write_comment = ["i"]
+# Write a comment on a line starting with the line's text, to edit into what
+# the line should say.
+root.write_comment_with_line_text = ["alt+i"]
 root.edit_comment = ["e"]
 root.toggle_local_only = ["p"]
 # Leave a message for an agent running `delta tui threads listen`, about the

@@ -120,6 +120,7 @@ pub(crate) enum Op {
     ToggleLocalOnly,
     ShowOnGithub,
     WriteComment,
+    WriteCommentWithLineText,
     EditComment,
     CommentSubmit,
     CommentNewline,
@@ -275,7 +276,7 @@ impl Op {
             Op::ToggleViewed => "Setting the Viewed checkbox on GitHub",
             Op::ToggleLocalOnly => "Moving the comment",
             Op::ShowOnGithub => "Opening GitHub",
-            Op::WriteComment => "Writing a comment",
+            Op::WriteComment | Op::WriteCommentWithLineText => "Writing a comment",
             Op::EditComment => "Editing your comment",
             Op::CommentSubmit => "Saving comment",
             Op::CommentNewline => "Inserting newline",
@@ -410,6 +411,7 @@ impl Op {
             }
             Op::ShowOnGithub => "Open the PR file, hunk, line or comment on GitHub, to comment there",
             Op::WriteComment => "Write a comment, or a reply to the thread",
+            Op::WriteCommentWithLineText => "Write a comment on the line, starting with its text",
             Op::EditComment => "Edit your comment",
             Op::CommentSubmit => "Save the comment being edited",
             Op::CommentNewline => "Insert a newline in the comment being edited",
@@ -660,7 +662,12 @@ impl Op {
             Op::ToggleViewed => Box::new(pr::ToggleViewed),
             Op::ToggleLocalOnly => Box::new(pr::ToggleLocalOnly),
             Op::ShowOnGithub => Box::new(pr::ShowOnGithub),
-            Op::WriteComment => Box::new(pr::WriteComment),
+            Op::WriteComment => Box::new(pr::WriteComment {
+                with_line_text: false,
+            }),
+            Op::WriteCommentWithLineText => Box::new(pr::WriteComment {
+                with_line_text: true,
+            }),
             Op::EditComment => Box::new(pr::EditComment),
             Op::CommentSubmit => Box::new(pr::CommentSubmit),
             Op::CommentNewline => Box::new(pr::CommentNewline),
