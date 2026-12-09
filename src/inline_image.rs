@@ -34,53 +34,29 @@ fn cell_pixels() -> Option<(u16, u16)> {
     *CELL_PIXELS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+mod sixel;
+
 /// An image decoded and scaled to the cells it is drawn in.
 pub(crate) struct Image {
-    pixels: image::RgbaImage,
+    pixels: sixel::Indexed,
     /// The height of a cell in pixels, when the image was scaled.
-    cell_height: u32,
+    cell_height: usize,
     /// How many rows of cells it takes.
     pub(crate) rows: u16,
-    /// The sixel for each run of its rows drawn, by its first row and how many.
-    sixels: RefCell<HashMap<(u16, u16), Rc<String>>>,
 }
 
 impl std::fmt::Debug for Image {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Image")
-            .field("width", &self.pixels.width())
-            .field("height", &self.pixels.height())
-            .field("rows", &self.rows)
-            .finish()
+        f.debug_struct("Image").field("rows", &self.rows).finish()
     }
 }
 
 impl Image {
     /// The sixel drawing `rows` of the image's rows of cells, from `first_row`.
-    pub(crate) fn sixel(&self, first_row: u16, rows: u16) -> Result<Rc<String>, String> {
-        if let Some(sixel) = self.sixels.borrow().get(&(first_row, rows)) {
-            return Ok(Rc::clone(sixel));
-        }
-        let top = u32::from(first_row) * self.cell_height;
-        let height = (u32::from(rows) * self.cell_height).min(self.pixels.height() - top);
-        let width = self.pixels.width();
-        let crop = image::imageops::crop_imm(&self.pixels, 0, top, width, height).to_image();
-        let sixel = icy_sixel::sixel_string(
-            crop.as_raw(),
-            width as i32,
-            height as i32,
-            icy_sixel::PixelFormat::RGBA8888,
-            icy_sixel::DiffusionMethod::Stucki,
-            icy_sixel::MethodForLargest::Auto,
-            icy_sixel::MethodForRep::Auto,
-            icy_sixel::Quality::HIGH,
-        )
-        .map_err(|e| format!("Couldn't encode an image as sixel: {e}"))?;
-        let sixel = Rc::new(sixel);
-        self.sixels
-            .borrow_mut()
-            .insert((first_row, rows), Rc::clone(&sixel));
-        Ok(sixel)
+    pub(crate) fn sixel(&self, first_row: u16, rows: u16) -> String {
+        let top = usize::from(first_row) * self.cell_height;
+        self.pixels
+            .sixel(top, top + usize::from(rows) * self.cell_height)
     }
 }
 
@@ -163,9 +139,8 @@ fn load(path: &Path, cell: (u16, u16), cols: u16, rows: u16) -> Result<Rc<Image>
     };
     let image = Rc::new(Image {
         rows: pixels.height().div_ceil(cell_h) as u16,
-        cell_height: cell_h,
-        pixels,
-        sixels: RefCell::new(HashMap::new()),
+        cell_height: cell_h as usize,
+        pixels: sixel::Indexed::new(&pixels),
     });
     IMAGES.with(|images| {
         let mut images = images.borrow_mut();

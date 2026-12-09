@@ -526,10 +526,7 @@ impl TermBackend {
     ) -> Res<()> {
         let mut sent = vec![];
         for (placement, _) in placements.iter().zip(kept).filter(|&(_, &kept)| !kept) {
-            let sixel = placement
-                .image
-                .sixel(placement.first_row, placement.rows)
-                .map_err(|e| Error::Term(io::Error::other(e)))?;
+            let sixel = placement.image.sixel(placement.first_row, placement.rows);
             match self {
                 TermBackend::Crossterm(t) => {
                     t.move_cursor(placement.x, placement.y)
