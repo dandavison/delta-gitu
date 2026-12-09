@@ -746,12 +746,10 @@ fn show_view_line_comment_dispatches_with_delta_commit_and_quote() {
         .unwrap()
         .id()
         .to_string();
+    // Relative, as the command runs in the repository's root and `sh` would take a Windows
+    // path's backslashes as escapes.
     let out_file = ctx.dir.join(".dispatch-capture");
-    let cmd = format!(
-        "printf 'COMMIT=%s\\nTHREAD=%s\\n' \"$DELTA_COMMIT\" \"$DELTA_THREAD\" > {}; cat >> {}",
-        out_file.display(),
-        out_file.display()
-    );
+    let cmd = "printf 'COMMIT=%s\\nTHREAD=%s\\n' \"$DELTA_COMMIT\" \"$DELTA_THREAD\" > .dispatch-capture; cat >> .dispatch-capture".to_owned();
     ctx.config().general.send_message_command = Some(cmd);
     let mut app = init_app(&mut ctx);
 
