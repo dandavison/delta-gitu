@@ -328,7 +328,7 @@ mod tests {
                 .feature_keys
                 .iter()
                 .collect::<Vec<_>>(),
-            [(&"diff".to_owned(), &'D')]
+            [(&"diff".to_owned(), &'D'.into())]
         );
         let quit: Vec<&str> = config
             .bindings

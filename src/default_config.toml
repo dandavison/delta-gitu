@@ -81,12 +81,14 @@ status_cursor_on_changes = true
 diff_renderer.features = ["side-by-side", "line-numbers", "plus-minus-markers", "difftastic", "render-markdown", "*"]
 
 # Top-level keys that toggle features, run commands or open views (`commands`
-# and `views` below), by name. A key already bound at the top level is refused. Feature keys in your
+# and `views` below), by name. A key is a character, or one key written as
+# bindings write keys, such as `ctrl+p`. A key already bound at the top level is refused. Feature keys in your
 # config replace these, rather than adding to them. In the `renderer_features`
 # list, a letter sets the selected feature's or command's key, the same letter
 # again unsets it, and Gitu writes it to git config. In git config:
 #   [delta]
 #       feature-key = side-by-side S
+#       feature-key = my-command ctrl+p
 diff_renderer.feature_keys = { side-by-side = "S", line-numbers = "L", difftastic = "*", render-markdown = "#" }
 
 # The theme overlaid on your delta configuration, after the features above, as

@@ -5033,7 +5033,7 @@ fn with_session_command(ctx: &mut TestContext) {
         .general
         .diff_renderer
         .feature_keys
-        .insert("go".to_owned(), 't');
+        .insert("go".to_owned(), 't'.into());
 }
 
 /// An agent can leave its session, such as the tmux pane it runs in, with what it writes, and a

@@ -195,8 +195,8 @@ fn plus_minus_markers_are_refused_in_difftastics_view() {
     fs::write(ctx.dir.join("src.rs"), NEW).unwrap();
     ctx.config().general.difftastic.command = recorded_difftastic("match");
     ctx.config().general.diff_renderer.feature_keys = [
-        ("difftastic".into(), '*'),
-        ("plus-minus-markers".into(), '#'),
+        ("difftastic".into(), '*'.into()),
+        ("plus-minus-markers".into(), '#'.into()),
     ]
     .into();
     let mut app = ctx.init_app();

@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use crate::feature_key::FeatureKey;
+
 use crate::{
     key_parser,
     menu::{Menu, PendingMenu},
@@ -154,12 +156,12 @@ impl Bindings {
     /// `errors` and that feature key is dropped.
     pub(crate) fn apply_feature_keys(
         &mut self,
-        feature_keys: &mut BTreeMap<String, char>,
+        feature_keys: &mut BTreeMap<String, FeatureKey>,
         errors: &mut Vec<String>,
     ) {
         let mut stolen: Vec<Vec<(KeyModifiers, KeyCode)>> = Vec::new();
         feature_keys.retain(|feature, &mut key| {
-            let seq = vec![(KeyModifiers::NONE, KeyCode::Char(key))];
+            let seq = key.events();
             let conflicts_with_user = self
                 .vec
                 .iter()

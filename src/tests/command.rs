@@ -14,7 +14,7 @@ fn with_command(mut ctx: TestContext, name: &str, command: &str, key: char) -> T
         .general
         .diff_renderer
         .feature_keys
-        .insert(name.to_owned(), key);
+        .insert(name.to_owned(), key.into());
     ctx
 }
 

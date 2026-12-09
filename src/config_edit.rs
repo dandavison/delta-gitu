@@ -7,7 +7,7 @@
 //! of its last entry, the one git reads last, or else in the file holding the
 //! `[delta]` section, or else in the global git config.
 
-use crate::{Res, config_git, error::Error};
+use crate::{Res, config_git, error::Error, feature_key::FeatureKey};
 use std::{collections::BTreeMap, path::Path, process::Command};
 
 /// Make the feature keys in git config go from `before` to `after`: a feature whose key changed
@@ -17,8 +17,8 @@ use std::{collections::BTreeMap, path::Path, process::Command};
 /// `after` is written, since the keys in git config replace gitu's default ones.
 pub(crate) fn set_feature_keys(
     dir: &Path,
-    before: &BTreeMap<String, char>,
-    after: &BTreeMap<String, char>,
+    before: &BTreeMap<String, FeatureKey>,
+    after: &BTreeMap<String, FeatureKey>,
 ) -> Res<()> {
     set_feature_keys_with(&git_in(dir), before, after)
 }
@@ -100,8 +100,8 @@ fn set_theme_with(git: &dyn Fn() -> Command, theme: Option<&str>) -> Res<()> {
 
 fn set_feature_keys_with(
     git: &dyn Fn() -> Command,
-    before: &BTreeMap<String, char>,
-    after: &BTreeMap<String, char>,
+    before: &BTreeMap<String, FeatureKey>,
+    after: &BTreeMap<String, FeatureKey>,
 ) -> Res<()> {
     let changed: Vec<&String> = before
         .keys()
@@ -178,9 +178,9 @@ mod tests {
     use std::{fs, path::PathBuf};
     use temp_dir::TempDir;
 
-    fn keys(keys: &[(&str, char)]) -> BTreeMap<String, char> {
+    fn keys(keys: &[(&str, char)]) -> BTreeMap<String, FeatureKey> {
         keys.iter()
-            .map(|(feature, key)| ((*feature).to_owned(), *key))
+            .map(|(feature, key)| ((*feature).to_owned(), (*key).into()))
             .collect()
     }
 
@@ -225,6 +225,7 @@ mod tests {
                 .diff_renderer
                 .feature_keys
                 .into_iter()
+                .map(|(feature, key)| (feature, key.char().expect("a character")))
                 .collect()
         }
 

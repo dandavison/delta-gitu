@@ -179,7 +179,7 @@ fn enable_by_config(ctx: &mut TestContext, features: Vec<String>) {
 }
 
 fn with_feature_key(ctx: &mut TestContext, feature: &str, key: char) {
-    ctx.config().general.diff_renderer.feature_keys = [(feature.into(), key)].into();
+    ctx.config().general.diff_renderer.feature_keys = [(feature.into(), key.into())].into();
 }
 
 /// The repository's own git config, given a `[delta]` section so that it is
@@ -199,6 +199,7 @@ fn saved_feature_keys(path: &Path) -> Vec<(String, char)> {
         .diff_renderer
         .feature_keys
         .into_iter()
+        .map(|(feature, key)| (feature, key.char().expect("a character")))
         .collect()
 }
 

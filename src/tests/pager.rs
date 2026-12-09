@@ -1160,7 +1160,9 @@ fn a_rerender_keeps_the_cursor_on_its_screen_row() {
     fs::write(ctx.dir.join("a.rs"), lines("new")).unwrap();
     let renderer = &mut ctx.config().general.diff_renderer;
     renderer.features = vec!["line-numbers".into()];
-    renderer.feature_keys.insert("line-numbers".into(), 'L');
+    renderer
+        .feature_keys
+        .insert("line-numbers".into(), 'L'.into());
     renderer.command = pausing_renderer();
 
     let mut app = ctx.init_app_streaming_as_pager_of(&["git", "diff"]);

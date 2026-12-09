@@ -29,6 +29,7 @@ use crate::cmd_log::CmdLog;
 use crate::cmd_log::CmdLogEntry;
 use crate::config::Config;
 use crate::error::Error;
+use crate::feature_key::FeatureKey;
 use crate::file_watcher::FileWatcher;
 use crate::item_data::Rev;
 use crate::items::RenderParams;
@@ -97,7 +98,7 @@ pub(crate) struct State {
     /// chosen in-session. `None` is git's own default.
     pub context: Option<Rc<str>>,
     /// The keys that toggle renderer features, as configured and as set since.
-    pub feature_keys: BTreeMap<String, char>,
+    pub feature_keys: BTreeMap<String, FeatureKey>,
     /// The features `config` was resolved with, as `features` and `theme` overlay them.
     config_features: Rc<[String]>,
     pub clipboard: Option<Clipboard>,
@@ -859,8 +860,8 @@ impl App {
             }
             [] => {
                 let feature = match self.state.pending_keys[..] {
-                    [(KeyModifiers::NONE, KeyCode::Char(key))] if menu == Menu::Root => {
-                        self.feature_with_key(key)
+                    [(modifiers, code)] if menu == Menu::Root => {
+                        self.feature_with_key(FeatureKey { modifiers, code })
                     }
                     _ => None,
                 };
@@ -1702,7 +1703,7 @@ impl App {
                     && !c.is_ascii_digit()
                     && !quit.iter().any(|b| b == &vec![(key.modifiers, key.code)]) =>
             {
-                self.feature_with_key(c).filter(|name| {
+                self.feature_with_key(c.into()).filter(|name| {
                     let general = &self.state.config.general;
                     !general.commands.contains_key(name)
                         && !general.views.contains_key(name)
@@ -1715,7 +1716,7 @@ impl App {
 
     /// The feature that `key` toggles, the command that it runs or the view
     /// that it opens, by name, if any.
-    fn feature_with_key(&self, key: char) -> Option<String> {
+    fn feature_with_key(&self, key: FeatureKey) -> Option<String> {
         self.state
             .feature_keys
             .iter()

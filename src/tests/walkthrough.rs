@@ -589,7 +589,7 @@ fn user_agent_prompts_inline_file_and_hotkey_work() {
         .general
         .diff_renderer
         .feature_keys
-        .insert("from-file".into(), ')');
+        .insert("from-file".into(), ')'.into());
     let mut app = local_pr::init_app(&mut ctx);
 
     // 1. Send inline prompt via @/ picker.
@@ -626,7 +626,7 @@ fn missing_agent_prompt_file_reports_error_and_sends_nothing() {
         .general
         .diff_renderer
         .feature_keys
-        .insert("broken".into(), ')');
+        .insert("broken".into(), ')'.into());
     let mut app = local_pr::init_app(&mut ctx);
     ctx.update(&mut app, keys("RRgg)"));
 

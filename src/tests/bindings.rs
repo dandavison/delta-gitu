@@ -232,7 +232,7 @@ fn feature_key_steals_conflicting_default_binding() {
             .diff_renderer
             .feature_keys
             .get("comments-compact"),
-        Some(&'W')
+        Some(&'W'.into())
     );
     assert!(
         !config.bindings.binds_at_top_level('W'),

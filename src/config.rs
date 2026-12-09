@@ -5,6 +5,7 @@ use std::{
 };
 
 use crate::config_git::{self, FEATURE_KEYS};
+use crate::feature_key::FeatureKey;
 use crate::style::{Color, Modifier, Style};
 use crate::{Bindings, Res, error::Error, key_parser, menu::Menu, ops::Op};
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -324,7 +325,7 @@ pub struct DiffRendererConfig {
     /// typed to filter it, by feature, or run a command from
     /// `general.commands` or open a view from `general.views`, by its name.
     #[serde(default)]
-    pub feature_keys: BTreeMap<String, char>,
+    pub feature_keys: BTreeMap<String, FeatureKey>,
     /// The theme overlaid on the user's own delta configuration: a feature that
     /// sets `dark` or `light`, as delta defines a theme.
     #[serde(default)]
@@ -847,7 +848,7 @@ fn build(file: Figment, git: Figment) -> Res<Config> {
 
 /// The feature keys in one layer of the user's config, which are all of them
 /// rather than additions to those under it, so that a key can be unset.
-fn users_feature_keys(figment: &Figment) -> Res<Option<BTreeMap<String, char>>> {
+fn users_feature_keys(figment: &Figment) -> Res<Option<BTreeMap<String, FeatureKey>>> {
     if !figment.contains(FEATURE_KEYS) {
         return Ok(None);
     }
@@ -1180,7 +1181,7 @@ mod tests {
                 .feature_keys
                 .into_iter()
                 .collect::<Vec<_>>(),
-            [("my-feature".to_string(), 'e')]
+            [("my-feature".to_string(), 'e'.into())]
         );
     }
 

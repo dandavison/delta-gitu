@@ -1,4 +1,5 @@
 use super::{Action, Op, OpTrait};
+use crate::feature_key::FeatureKey;
 use crate::{
     Res,
     app::{App, PromptParams, State},
@@ -762,7 +763,7 @@ fn feature_items(app: &App, offered: &[String]) -> Vec<PickerItem> {
             } else {
                 ' '
             };
-            let key = app.state.feature_keys.get(feature).copied().unwrap_or(' ');
+            let key = key_column(app, feature);
             PickerItem::new(
                 format!("{mark} {key} {feature}"),
                 PickerData::Item(feature.clone()),
@@ -776,10 +777,18 @@ fn named_items(app: &App, names: &[String]) -> Vec<PickerItem> {
     names
         .iter()
         .map(|name| {
-            let key = app.state.feature_keys.get(name).copied().unwrap_or(' ');
+            let key = key_column(app, name);
             PickerItem::new(format!("{key} {name}"), PickerData::Item(name.clone()))
         })
         .collect()
+}
+
+/// The key of the feature, command or view `name`, or a space if it has none.
+fn key_column(app: &App, name: &str) -> String {
+    app.state
+        .feature_keys
+        .get(name)
+        .map_or(" ".to_owned(), |key| key.to_string())
 }
 
 /// The delta feature that is also gitu's: while it is enabled, gitu shows changes as difftastic
@@ -883,13 +892,13 @@ pub(crate) fn enabled_by_config(state: &State) -> Vec<String> {
 /// level, in this session and, by saving it to the config file, the next.
 /// `feature`'s own key unsets it, and a key bound already is refused.
 fn set_feature_key(app: &mut App, feature: &str, key: char) {
-    let key = if app.state.feature_keys.get(feature) == Some(&key) {
+    let key = if app.state.feature_keys.get(feature) == Some(&key.into()) {
         None
     } else if app.state.config.bindings.binds_at_top_level(key) {
         app.display_error(format!("{key} is bound already"));
         return;
     } else {
-        Some(key)
+        Some(FeatureKey::from(key))
     };
 
     let before = app.state.feature_keys.clone();
