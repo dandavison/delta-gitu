@@ -911,7 +911,8 @@ fn git_diff_refuses_commenting_on_deleted_lines() {
 }
 
 /// `git diff --cached` takes workspace comments when the file matches the working tree, refuses
-/// when the file also has unstaged edits, and `git show HEAD` does not attach workspace threads.
+/// when the file also has unstaged edits, and `git show HEAD` does not attach workspace threads
+/// but takes comments of its own.
 #[test]
 fn git_diff_cached_takes_comments_when_matching_worktree_and_refuses_when_diverged() {
     let mut ctx = setup_clone!();
@@ -949,21 +950,13 @@ fn git_diff_cached_takes_comments_when_matching_worktree_and_refuses_when_diverg
         "editor should not open when staged file has unstaged edits"
     );
 
-    // Commit diffs do not allow commenting on diff lines (only commit rows).
+    // A commit diff shows no workspace threads; a comment on its lines is the commit's.
     let mut app = ctx.init_app_as_pager_of(&["git", "show", "HEAD"]);
-    ctx.update(&mut app, keys("/hello world<enter>i"));
     let screen = super::pr::screen_text(&ctx);
-    assert!(screen.contains("commit row"), "{screen}");
-    assert!(
-        app.screen()
-            .threads
-            .as_ref()
-            .unwrap()
-            .editor
-            .borrow()
-            .is_none(),
-        "editor should not open on diff lines in git show"
-    );
+    assert!(!screen.contains("staged note"), "{screen}");
+    ctx.update(&mut app, keys("/hello world<enter>icommit note<ctrl+s>"));
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("commit note"), "{screen}");
 }
 
 /// Editing the pager's git command with `:` attaches or detaches workspace threads as the command
