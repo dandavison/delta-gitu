@@ -54,6 +54,7 @@ mod quit;
 mod read_only;
 mod real_github;
 mod rebase;
+mod redraw;
 mod remote;
 mod reset;
 mod resize;

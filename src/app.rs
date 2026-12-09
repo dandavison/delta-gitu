@@ -106,6 +106,8 @@ pub(crate) struct State {
     /// in-session is saved ([`crate::config::ReadOnly`]).
     pub read_only: bool,
     needs_redraw: bool,
+    /// When the screen was last drawn.
+    drawn_at: Instant,
     /// The terminal's width as last seen, and since when it has been that width. Rows are
     /// rendered again at a new width once it has held for [`RESIZE_RENDER_DELAY`], so that
     /// dragging a window's edge runs the renderer once.
@@ -345,6 +347,7 @@ impl App {
                 read_only,
                 file_watcher: None,
                 needs_redraw: true,
+                drawn_at: Instant::now(),
                 terminal_width: None,
                 inhibit_close_menu: false,
                 github,
@@ -513,7 +516,12 @@ impl App {
             self.stage_redraw();
         }
 
-        if self.state.needs_redraw {
+        // Keys waiting, as a held arrow key's are, are handled before the screen is drawn again,
+        // so that it is not drawn for each, falling behind; but it is drawn at least every
+        // `MAX_DRAW_DELAY`, however fast they come.
+        if self.state.needs_redraw
+            && (!term.has_pending_event()? || self.state.drawn_at.elapsed() >= MAX_DRAW_DELAY)
+        {
             self.redraw_now(term)?;
         }
 
@@ -775,6 +783,7 @@ impl App {
         if self.state.screens.last_mut().is_some() {
             ui::ui(term, &mut self.state)?;
             self.state.needs_redraw = false;
+            self.state.drawn_at = Instant::now();
         };
 
         Ok(())
@@ -1876,6 +1885,9 @@ const COMMIT_PICK_LIMIT: usize = 256;
 const RESIZE_RENDER_DELAY: Duration = Duration::from_millis(50);
 
 /// How long a transient flash message (such as a feature toggle) stays visible before clearing.
+/// The longest the screen goes without being drawn while keys keep it busy.
+const MAX_DRAW_DELAY: Duration = Duration::from_millis(100);
+
 const FLASH_DURATION: Duration = Duration::from_millis(500);
 
 pub(crate) fn root_menu(config: &Config) -> Option<Menu> {
