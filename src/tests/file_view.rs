@@ -1595,3 +1595,56 @@ fn alt_arrows_move_between_markdown_headings() {
         ctx.redact_buffer()
     );
 }
+
+/// `alt+i` on a line opens a comment box holding the line's text, to edit into what the line
+/// should say.
+#[test]
+fn alt_i_writes_a_comment_starting_with_the_lines_text() {
+    let mut ctx = setup_clone!();
+    setup_notes(&mut ctx);
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(
+        &mut app,
+        keys(".notes<enter>/hello<enter><alt+i><ctrl+w>there<enter>"),
+    );
+
+    let review = files_review(&ctx);
+    assert_eq!(review["threads"][0]["anchor"]["line"], 2, "{review}");
+    assert_eq!(
+        review["threads"][0]["comments"][0]["body"].as_str(),
+        Some("hello there")
+    );
+}
+
+/// `esc` closes a box that `alt+i` filled with the line's text, as long as it is unchanged.
+#[test]
+fn esc_closes_an_unchanged_box_holding_the_lines_text() {
+    let mut ctx = setup_clone!();
+    setup_notes(&mut ctx);
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(&mut app, keys(".notes<enter>/hello<enter><alt+i>"));
+    let screen = super::pr::screen_text(&ctx);
+    assert!(screen.contains("New comment"), "{screen}");
+
+    ctx.update(&mut app, keys("<esc>"));
+    let screen = super::pr::screen_text(&ctx);
+    assert!(!screen.contains("New comment"), "{screen}");
+}
+
+/// `alt+i` on an added line of a review's diff fills the box with the line's text, without the
+/// diff's `+`.
+#[test]
+fn alt_i_on_a_diff_line_writes_a_comment_starting_with_the_lines_text() {
+    let mut ctx = setup_clone!();
+    setup_notes(&mut ctx);
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(&mut app, keys("RR/new<enter><alt+i>er<enter>"));
+
+    let shown = review_cli(&ctx.dir, &["show"]);
+    assert!(shown.contains("## lines.txt:2"), "{shown}");
+    assert!(shown.contains("newer"), "{shown}");
+    assert!(!shown.contains("+newer"), "{shown}");
+}
