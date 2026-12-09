@@ -332,9 +332,9 @@ pub(crate) fn with_threads(
                     unattached_commit_threads.push(thread);
                 }
             } else if let Some(oid) = &thread.commit {
-                let on_line = thread
-                    .line
-                    .and_then(|(side, n)| commit_lines.get(&(oid.clone(), thread.path.clone(), side, n)));
+                let on_line = thread.line.and_then(|(side, n)| {
+                    commit_lines.get(&(oid.clone(), thread.path.clone(), side, n))
+                });
                 if let Some(&i) =
                     on_line.or_else(|| commit_files.get(&(oid.clone(), thread.path.clone())))
                 {
@@ -389,7 +389,11 @@ pub(crate) fn with_threads(
         Some(EditorTarget::CommitLine { oid, path, line }) => commit_lines
             .get(&(oid.clone(), path.clone(), line.0, line.1))
             .map(|&i| (i, Some(line.0)))
-            .or_else(|| commit_files.get(&(oid.clone(), path.clone())).map(|&i| (i, None))),
+            .or_else(|| {
+                commit_files
+                    .get(&(oid.clone(), path.clone()))
+                    .map(|&i| (i, None))
+            }),
         Some(EditorTarget::CommitFile { oid, path }) => commit_files
             .get(&(oid.clone(), path.clone()))
             .map(|&i| (i, None)),

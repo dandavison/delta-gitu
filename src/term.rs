@@ -324,8 +324,20 @@ impl TestCell {
     }
 }
 
+/// An image a frame drew, in place of the sixel a terminal is sent: its top left cell, and which
+/// of its rows of cells it drew.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TestImage {
+    pub x: u16,
+    pub y: u16,
+    pub first_row: u16,
+    pub rows: u16,
+}
+
 pub struct TestBuffer {
     pub cells: Vec<TestCell>,
+    /// The images the last frame drew.
+    pub images: Vec<TestImage>,
     pub width: u16,
     pub height: u16,
     cursor: (u16, u16),
@@ -344,6 +356,7 @@ impl TestBuffer {
     pub fn new(width: u16, height: u16) -> Self {
         TestBuffer {
             cells: vec![TestCell::default(); width as usize * height as usize],
+            images: vec![],
             width,
             height,
             cursor: (0, 0),

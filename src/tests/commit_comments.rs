@@ -212,7 +212,10 @@ fn log_p_allows_diff_line_and_commit_comments() {
     commit_file(&ctx.dir, "alpha.txt", "hello from commit\n", "add alpha");
 
     let mut app = ctx.init_app_as_pager_of(&["git", "log", "-p"]);
-    ctx.update(&mut app, keys("/hello from commit<enter>iline note<ctrl+s>"));
+    ctx.update(
+        &mut app,
+        keys("/hello from commit<enter>iline note<ctrl+s>"),
+    );
     let screen = super::pr::screen_text(&ctx);
     assert!(screen.contains("line note"), "{screen}");
 

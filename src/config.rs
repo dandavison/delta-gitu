@@ -128,6 +128,9 @@ pub struct GeneralConfig {
     /// Whether features still being built are on. No feature is behind it now.
     #[serde(default)]
     pub experimental: bool,
+    /// How a markdown file's images are drawn in the file view: not at all, or as sixel graphics.
+    #[serde(default)]
+    pub inline_images: InlineImages,
     /// Blank lines above the PR summary at the top of a PR screen.
     #[serde(default)]
     pub pr_summary_top_margin: usize,
@@ -520,6 +523,14 @@ pub enum ColorMode {
 pub struct BoolConfigEntry {
     #[serde(default)]
     pub enabled: bool,
+}
+
+#[derive(Default, Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum InlineImages {
+    #[default]
+    None,
+    Sixel,
 }
 
 #[derive(Default, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]

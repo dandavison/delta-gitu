@@ -43,6 +43,11 @@ max_input_bytes = 2_000_000
 # relative to its upstream. Off, it is the branch name alone.
 verbose_branch_status = true
 
+# How a markdown file's images are drawn in the file view, under the line that
+# links to them alone (`![alt](path)`): "none", or "sixel" for a terminal that
+# draws sixel graphics and reports its size in pixels.
+inline_images = "none"
+
 # Briefly flash `<feature>: on` or `<feature>: off` when toggling a feature via hotkey.
 flash_feature_toggle = true
 
