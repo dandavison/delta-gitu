@@ -755,14 +755,20 @@ impl Screen {
     /// then open all of it. Only the level folded is folded, and everything
     /// within it is opened, so that opening one shows what is inside it rather
     /// than another folded thing. A cursor inside what was folded away goes to
-    /// the heading that folded it. The status view's headings are its files.
+    /// the heading that folded it. The status view's headings are its files, and a markdown
+    /// file's view's are its markdown headings.
     pub(crate) fn toggle_all_sections(&mut self) {
         self.anchor = None;
 
+        fn markdown_heading(item: &Item) -> bool {
+            matches!(item.data, ItemData::HunkLine { heading: true, .. })
+        }
+        let markdown = self.items.iter().any(markdown_heading);
         let sections = || {
             self.items.iter().filter(|item| {
                 item.data.is_section()
                     && (!self.is_status || matches!(item.data, ItemData::Delta { .. }))
+                    && (!markdown || markdown_heading(item))
             })
         };
         let Some(outermost) = sections().map(|item| item.depth).min() else {
