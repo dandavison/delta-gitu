@@ -269,6 +269,8 @@ pub(crate) struct CommentEditor {
     pub original: String,
     /// The columns its text was last wrapped to, which moving up and down goes by.
     pub width: usize,
+    /// The row the box was opened from, which closing it without saving goes back to.
+    pub origin: crate::items::ItemId,
 }
 
 /// What a comment being written is: a reply to a thread, a new comment on a line or file, or an

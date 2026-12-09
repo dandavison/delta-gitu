@@ -2287,6 +2287,7 @@ impl OpTrait for WriteComment {
                 text,
                 original,
                 width: 0,
+                origin: app.screen().get_selected_item().id,
             });
             show_editor(app);
             Ok(())
@@ -2336,6 +2337,7 @@ impl OpTrait for EditComment {
                 text,
                 original: comment.body.clone(),
                 width: 0,
+                origin: app.screen().get_selected_item().id,
             });
             show_editor(app);
             Ok(())
@@ -2625,8 +2627,12 @@ pub(crate) fn handle_editor_key(app: &mut App, term: &mut Term, key: KeyEvent) -
                     Err(e) => return Err(e),
                 }
             }
-            *pr.editor.borrow_mut() = None;
-            app.screen_mut().redecorate();
+            let origin = pr.editor.borrow_mut().take().map(|editor| editor.origin);
+            let screen = app.screen_mut();
+            screen.redecorate();
+            if let Some(origin) = origin {
+                screen.select_item_revealing_in_view(|item| item.id == origin);
+            }
         }
         Outcome::Submit => post_comment(app, term, false)?,
         Outcome::Ignored => {}
@@ -2705,128 +2711,154 @@ fn post_comment(app: &mut App, term: &mut Term, and_message: bool) -> Res<()> {
     };
     *pr.editor.borrow_mut() = None;
     pr.reread_threads()?;
-    if and_message {
-        let thread_id = match &target {
-            EditorTarget::Reply { thread_id } | EditorTarget::Edit { thread_id, .. } => {
-                Some(thread_id.clone())
-            }
-            EditorTarget::Line { path, line } => pr
-                .threads
-                .borrow()
+    let thread_id = saved_thread_id(&pr, &target, &body);
+    // The comment saved: the one edited, or else the last in its thread.
+    let saved = thread_id.as_ref().and_then(|thread_id| match &target {
+        EditorTarget::Edit { comment_id, .. } => Some((thread_id.clone(), comment_id.clone())),
+        _ => pr
+            .threads
+            .borrow()
+            .iter()
+            .find(|t| t.id == *thread_id)
+            .and_then(|t| t.comments.last())
+            .map(|c| (thread_id.clone(), c.id.clone())),
+    });
+    if and_message
+        && (pr.backend.as_workspace().is_some()
+            || (pr.backend.as_local().is_some() && pr.pr().and_then(|p| p.version.get()).is_some()))
+    {
+        let mentions = crate::threads::store::parse_mentions(&body);
+        let msg_body = if mentions.is_empty() {
+            "Please respond to this thread".to_owned()
+        } else {
+            let prefix = mentions
                 .iter()
-                .rev()
-                .find(|t| {
-                    t.path == *path
-                        && t.line == Some(*line)
-                        && t.comments.last().is_some_and(|c| c.body == body)
-                })
-                .map(|t| t.id.clone()),
-            EditorTarget::File { path } => pr
-                .threads
-                .borrow()
-                .iter()
-                .rev()
-                .find(|t| {
-                    t.path == *path
-                        && t.subject == pr::Subject::File
-                        && t.comments.last().is_some_and(|c| c.body == body)
-                })
-                .map(|t| t.id.clone()),
-            EditorTarget::Review => pr
-                .threads
-                .borrow()
-                .iter()
-                .rev()
-                .find(|t| {
-                    t.subject == pr::Subject::Review
-                        && t.comments.last().is_some_and(|c| c.body == body)
-                })
-                .map(|t| t.id.clone()),
-            EditorTarget::Walkthrough {
-                chapter_id, step, ..
-            } => {
-                let path = crate::threads::walkthrough_thread_path(chapter_id, *step);
-                pr.threads
-                    .borrow()
-                    .iter()
-                    .rev()
-                    .find(|t| {
-                        t.subject == pr::Subject::Walkthrough
-                            && t.path == path
-                            && t.comments.last().is_some_and(|c| c.body == body)
-                    })
-                    .map(|t| t.id.clone())
-            }
-            EditorTarget::PrBody { line } => pr
-                .threads
-                .borrow()
-                .iter()
-                .rev()
-                .find(|t| {
-                    t.subject == pr::Subject::PrBody
-                        && t.line.map(|(_, n)| n) == *line
-                        && t.comments.last().is_some_and(|c| c.body == body)
-                })
-                .map(|t| t.id.clone()),
-            EditorTarget::Commit { oid } => pr
-                .threads
-                .borrow()
-                .iter()
-                .rev()
-                .find(|t| {
-                    t.subject == pr::Subject::Commit
-                        && t.path == *oid
-                        && t.comments.last().is_some_and(|c| c.body == body)
-                })
-                .map(|t| t.id.clone()),
-            EditorTarget::CommitLine { oid, path, line } => pr
-                .threads
-                .borrow()
-                .iter()
-                .rev()
-                .find(|t| {
-                    t.commit.as_deref() == Some(oid.as_str())
-                        && t.path == *path
-                        && t.line == Some(*line)
-                        && t.comments.last().is_some_and(|c| c.body == body)
-                })
-                .map(|t| t.id.clone()),
-            EditorTarget::CommitFile { oid, path } => pr
-                .threads
-                .borrow()
-                .iter()
-                .rev()
-                .find(|t| {
-                    t.commit.as_deref() == Some(oid.as_str())
-                        && t.path == *path
-                        && t.subject == pr::Subject::File
-                        && t.comments.last().is_some_and(|c| c.body == body)
-                })
-                .map(|t| t.id.clone()),
+                .map(|m| format!("@{m}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("{prefix} Please respond to this thread")
         };
-        if pr.backend.as_workspace().is_some()
-            || (pr.backend.as_local().is_some() && pr.pr().and_then(|p| p.version.get()).is_some())
-        {
-            let mentions = crate::threads::store::parse_mentions(&body);
-            let msg_body = if mentions.is_empty() {
-                "Please respond to this thread".to_owned()
-            } else {
-                let prefix = mentions
-                    .iter()
-                    .map(|m| format!("@{m}"))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                format!("{prefix} Please respond to this thread")
-            };
-            send_message_for(app, &pr, &msg_body, thread_id.as_deref())?;
-            app.screen_mut().redecorate();
-            app.display_info(format!("{message}; message sent"));
-            return Ok(());
-        }
+        send_message_for(app, &pr, &msg_body, thread_id.as_deref())?;
+        select_saved_comment(app, saved);
+        app.display_info(format!("{message}; message sent"));
+        return Ok(());
     }
-    app.screen_mut().redecorate();
+    select_saved_comment(app, saved);
     app.display_info(message);
     Ok(())
+}
+
+/// Redraw the screen without the comment box, with the cursor on the comment just saved, so that
+/// keys such as `e` act on it.
+fn select_saved_comment(app: &mut App, saved: Option<(String, String)>) {
+    let screen = app.screen_mut();
+    screen.redecorate();
+    if let Some(saved) = saved {
+        screen.select_revealing_in_view(|data| comment_of(data).as_ref() == Some(&saved));
+    }
+}
+
+/// The thread of the comment just saved from a box for `target` with `body`, as the threads are
+/// read again after saving it. A new thread is found by its place and last comment's body.
+fn saved_thread_id(pr: &OpenThreads, target: &EditorTarget, body: &str) -> Option<String> {
+    match target {
+        EditorTarget::Reply { thread_id } | EditorTarget::Edit { thread_id, .. } => {
+            Some(thread_id.clone())
+        }
+        EditorTarget::Line { path, line } => pr
+            .threads
+            .borrow()
+            .iter()
+            .rev()
+            .find(|t| {
+                t.path == *path
+                    && t.line == Some(*line)
+                    && t.comments.last().is_some_and(|c| c.body == body)
+            })
+            .map(|t| t.id.clone()),
+        EditorTarget::File { path } => pr
+            .threads
+            .borrow()
+            .iter()
+            .rev()
+            .find(|t| {
+                t.path == *path
+                    && t.subject == pr::Subject::File
+                    && t.comments.last().is_some_and(|c| c.body == body)
+            })
+            .map(|t| t.id.clone()),
+        EditorTarget::Review => pr
+            .threads
+            .borrow()
+            .iter()
+            .rev()
+            .find(|t| {
+                t.subject == pr::Subject::Review
+                    && t.comments.last().is_some_and(|c| c.body == body)
+            })
+            .map(|t| t.id.clone()),
+        EditorTarget::Walkthrough {
+            chapter_id, step, ..
+        } => {
+            let path = crate::threads::walkthrough_thread_path(chapter_id, *step);
+            pr.threads
+                .borrow()
+                .iter()
+                .rev()
+                .find(|t| {
+                    t.subject == pr::Subject::Walkthrough
+                        && t.path == path
+                        && t.comments.last().is_some_and(|c| c.body == body)
+                })
+                .map(|t| t.id.clone())
+        }
+        EditorTarget::PrBody { line } => pr
+            .threads
+            .borrow()
+            .iter()
+            .rev()
+            .find(|t| {
+                t.subject == pr::Subject::PrBody
+                    && t.line.map(|(_, n)| n) == *line
+                    && t.comments.last().is_some_and(|c| c.body == body)
+            })
+            .map(|t| t.id.clone()),
+        EditorTarget::Commit { oid } => pr
+            .threads
+            .borrow()
+            .iter()
+            .rev()
+            .find(|t| {
+                t.subject == pr::Subject::Commit
+                    && t.path == *oid
+                    && t.comments.last().is_some_and(|c| c.body == body)
+            })
+            .map(|t| t.id.clone()),
+        EditorTarget::CommitLine { oid, path, line } => pr
+            .threads
+            .borrow()
+            .iter()
+            .rev()
+            .find(|t| {
+                t.commit.as_deref() == Some(oid.as_str())
+                    && t.path == *path
+                    && t.line == Some(*line)
+                    && t.comments.last().is_some_and(|c| c.body == body)
+            })
+            .map(|t| t.id.clone()),
+        EditorTarget::CommitFile { oid, path } => pr
+            .threads
+            .borrow()
+            .iter()
+            .rev()
+            .find(|t| {
+                t.commit.as_deref() == Some(oid.as_str())
+                    && t.path == *path
+                    && t.subject == pr::Subject::File
+                    && t.comments.last().is_some_and(|c| c.body == body)
+            })
+            .map(|t| t.id.clone()),
+    }
 }
 
 /// Insert a paste into the comment box that has focus.

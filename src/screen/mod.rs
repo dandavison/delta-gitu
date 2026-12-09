@@ -2259,8 +2259,16 @@ impl Screen {
         &mut self,
         predicate: F,
     ) -> bool {
+        self.select_item_revealing_in_view(|item| predicate(&item.data))
+    }
+
+    /// As [`Self::select_revealing_in_view`], for a predicate on the item rather than its data.
+    pub(crate) fn select_item_revealing_in_view<F: Fn(&Item) -> bool>(
+        &mut self,
+        predicate: F,
+    ) -> bool {
         let Some(item_i) = (0..self.items.len())
-            .find(|&i| !self.items[i].unselectable && predicate(&self.items[i].data))
+            .find(|&i| !self.items[i].unselectable && predicate(&self.items[i]))
         else {
             return false;
         };

@@ -1408,7 +1408,7 @@ fn comments_in_a_markdown_section_fold_with_it() {
         &mut app,
         keys(".notes<enter>/alpha<enter>ion alpha<ctrl+s>/One<enter>N"),
     );
-    ctx.update(&mut app, keys("ion heading<ctrl+s><tab>"));
+    ctx.update(&mut app, keys("ion heading<ctrl+s><up><tab>"));
     let screen = ctx.redact_buffer();
     assert!(cursor_row(&ctx).contains("One"), "{screen}");
     assert!(!screen.contains("on heading"), "{screen}");
