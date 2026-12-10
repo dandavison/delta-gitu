@@ -25,7 +25,7 @@ bump-version:
 publish:
 	gh workflow run publish.yml --ref main
 
-DELTA ?= /Users/dan/worktrees/delta/gitu/delta
+DELTA ?= $(HOME)/src/delta
 EVERY ?= 1
 
 # Benches commits from HEAD backward (skipping cached results), then opens the chart.
