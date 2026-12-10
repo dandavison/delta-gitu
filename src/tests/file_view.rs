@@ -1653,3 +1653,28 @@ fn alt_i_on_a_diff_line_writes_a_comment_starting_with_the_lines_text() {
     assert!(shown.contains("newer"), "{shown}");
     assert!(!shown.contains("+newer"), "{shown}");
 }
+
+/// A comment whose rendered markdown has a line wider than the comment box, as a markdown
+/// renderer draws an HTML line, is wrapped to the box rather than running past it.
+#[test]
+fn a_rendered_comment_line_wider_than_the_box_is_wrapped_to_it() {
+    let mut ctx = setup_clone!();
+    setup_notes(&mut ctx);
+    ctx.config().general.markdown_renderer = super::markdown::fake_markdown_renderer();
+    let mut app = init_app(&mut ctx);
+
+    let body = format!("{}last", "word ".repeat(30));
+    ctx.update(
+        &mut app,
+        keys(&format!(".notes<enter>/hello<enter>i{body}<enter>")),
+    );
+
+    let screen = ctx.redact_buffer();
+    let rows: Vec<&str> = screen
+        .lines()
+        .filter(|row| row.contains("word") || row.contains("last"))
+        .collect();
+    assert!(rows.len() > 1, "{screen}");
+    assert!(rows.iter().all(|row| row.contains('│')), "{screen}");
+    assert!(rows.last().unwrap().contains("last"), "{screen}");
+}
