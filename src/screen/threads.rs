@@ -81,21 +81,57 @@ fn trim_blank_parsed_lines(
     &lines[start..end]
 }
 
-fn rendered_markdown_row(line: &crate::diff_renderer::ParsedLine, base: Style) -> Row {
-    line.runs
-        .iter()
-        .map(|(range, style)| {
-            let text = line.text[range.clone()].replace('\t', "    ");
-            let text = if let Some(link) = line
-                .hyperlinks
-                .iter()
-                .find(|link| link.range.contains(&range.start))
-            {
-                crate::ui::osc8_hyperlink(&text, &link.uri)
+/// The rows `line` is drawn as, each at most `width` columns wide. A markdown renderer leaves
+/// some lines, such as HTML, as wide as they are written: such a line is wrapped at spaces, losing
+/// its trailing spaces and any indentation.
+fn rendered_markdown_rows(
+    line: &crate::diff_renderer::ParsedLine,
+    base: Style,
+    width: usize,
+) -> Vec<Row> {
+    let mut chars: Vec<(char, (Style, Option<&str>))> = vec![];
+    for (range, style) in &line.runs {
+        let link = line
+            .hyperlinks
+            .iter()
+            .find(|link| link.range.contains(&range.start))
+            .map(|link| link.uri.as_str());
+        for c in line.text[range.clone()].chars() {
+            let tag = (base.patch(*style), link);
+            if c == '\t' {
+                chars.extend(std::iter::repeat_n((' ', tag), 4));
             } else {
-                text
-            };
-            (text, base.patch(*style))
+                chars.push((c, tag));
+            }
+        }
+    }
+    let columns =
+        |chars: &[(char, _)]| -> usize { chars.iter().map(|(c, _)| c.width().unwrap_or(0)).sum() };
+    let rows = if columns(&chars) <= width {
+        vec![chars]
+    } else {
+        while chars.last().is_some_and(|(c, _)| c.is_whitespace()) {
+            chars.pop();
+        }
+        if columns(&chars) <= width {
+            vec![chars]
+        } else {
+            wrap(&chars, width, width)
+        }
+    };
+    rows.into_iter()
+        .map(|row| {
+            row.chunk_by(|(_, a), (_, b)| a == b)
+                .map(|run| {
+                    let (style, link) = run[0].1;
+                    let text: String = run.iter().map(|(c, _)| c).collect();
+                    let text = match link {
+                        Some(uri) => crate::ui::osc8_hyperlink(&text, uri),
+                        None => text,
+                    };
+                    (text, style)
+                })
+                .collect()
         })
         .collect()
 }
@@ -556,14 +592,14 @@ pub(crate) fn with_threads(
                     let mut current_line = 1u32;
                     trimmed
                         .iter()
-                        .map(|parsed_line| {
+                        .flat_map(|parsed_line| {
                             if let Some(rec) = parsed_line.records.iter().find(|r| r.new_line > 0) {
                                 current_line = rec.new_line;
                             }
-                            (
-                                current_line,
-                                rendered_markdown_row(parsed_line, options.text),
-                            )
+                            let line_no = current_line;
+                            rendered_markdown_rows(parsed_line, options.text, frame.text_width)
+                                .into_iter()
+                                .map(move |row| (line_no, row))
                         })
                         .collect()
                 } else {
@@ -2096,7 +2132,9 @@ fn comment_rows(
     let mut rows = vec![padded(header)];
     if let Some(parsed) = md.render(&comment.body, width, "comment.md") {
         for line in trim_blank_parsed_lines(&parsed) {
-            rows.push(padded(rendered_markdown_row(line, text)));
+            for row in rendered_markdown_rows(line, text, width) {
+                rows.push(padded(row));
+            }
         }
     } else {
         let link = text.patch(options.link);
@@ -2495,7 +2533,8 @@ fn walkthrough_box(
     let body_rows: Vec<Row> = if let Some(parsed) = md.render(text, width, "comment.md") {
         trim_blank_parsed_lines(&parsed)
             .iter()
-            .map(|line| padded(rendered_markdown_row(line, style)))
+            .flat_map(|line| rendered_markdown_rows(line, style, width))
+            .map(padded)
             .collect()
     } else {
         let link = style.patch(options.link);
