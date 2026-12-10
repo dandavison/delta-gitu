@@ -147,6 +147,18 @@ pub(crate) struct StoredMessage {
     /// Latest progress line posted by an agent working on this message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<String>,
+    /// An agent's answer to a message about the whole target, which has no thread to reply in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<StoredAnswer>,
+}
+
+/// An agent's answer to a message about the whole target.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct StoredAnswer {
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    pub at: chrono::DateTime<chrono::FixedOffset>,
 }
 
 /// JSON input for `delta tui threads import`.
@@ -688,7 +700,53 @@ pub(crate) fn set_pr_progress(
         done_at: None,
         label: Some(label.to_owned()),
         progress: Some(trimmed.to_owned()),
+        answer: None,
     });
+}
+
+/// Record `agent`'s answer `body` to the latest message about the whole target that is not done,
+/// and mark the message done. `what` is what the target is called in the error, when there is no
+/// such message.
+pub(crate) fn answer_whole_message(
+    messages: &mut [StoredMessage],
+    body: &str,
+    agent: Option<&str>,
+    what: &str,
+) -> Result<(), String> {
+    let now = chrono::Local::now().fixed_offset();
+    let Some(message) = messages
+        .iter_mut()
+        .rev()
+        .find(|m| m.thread.is_none() && m.done_at.is_none())
+    else {
+        return Err(format!(
+            "Couldn't answer: no message about the whole {what} is waiting for an answer. To \
+             answer a comment, give its thread's id."
+        ));
+    };
+    message.answer = Some(StoredAnswer {
+        body: body.trim().to_owned(),
+        agent: agent.map(str::to_owned),
+        at: now,
+    });
+    message.done_at = Some(now);
+    Ok(())
+}
+
+/// Agents' answers to messages about the whole target.
+pub(crate) fn answered_messages(messages: &[StoredMessage]) -> Vec<super::Answered> {
+    messages
+        .iter()
+        .filter_map(|message| {
+            let answer = message.answer.as_ref()?;
+            Some(super::Answered {
+                message: message.id.clone(),
+                agent: answer.agent.clone(),
+                body: answer.body.clone(),
+                at: answer.at,
+            })
+        })
+        .collect()
 }
 
 /// Mark all active PR-wide messages done (e.g. when a walkthrough chapter is saved).

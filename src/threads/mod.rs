@@ -114,6 +114,10 @@ pub(crate) trait ThreadsBackend {
     fn working(&self) -> Res<Vec<Working>> {
         Ok(vec![])
     }
+    /// Agents' answers to messages about the whole workspace/PR.
+    fn answers(&self) -> Res<Vec<Answered>> {
+        Ok(vec![])
+    }
     /// The backend, if it is a workspace's threads.
     fn as_workspace(&self) -> Option<&workspace::WorkspaceThreads> {
         None
@@ -261,6 +265,16 @@ pub(crate) struct Working {
     pub progress: Option<String>,
 }
 
+/// An agent's answer to a message about the whole workspace/PR, which has no thread to reply in.
+#[derive(Clone, Debug)]
+pub(crate) struct Answered {
+    /// The message's id.
+    pub message: String,
+    pub agent: Option<String>,
+    pub body: String,
+    pub at: chrono::DateTime<chrono::FixedOffset>,
+}
+
 /// A comment being written, in a box in the file or diff.
 pub(crate) struct CommentEditor {
     pub target: EditorTarget,
@@ -343,6 +357,10 @@ pub(crate) struct OpenThreads {
     pub threads: RefCell<Vec<Thread>>,
     /// The messages agents are working on.
     pub working: RefCell<Vec<Working>>,
+    /// Agents' answers to messages about the whole workspace/PR.
+    pub answers: RefCell<Vec<Answered>>,
+    /// The messages whose answers have been shown and dismissed with a key.
+    pub dismissed_answers: RefCell<std::collections::HashSet<String>>,
     /// The options comments were last drawn with, and the features in force they were asked
     /// with, as `DELTA_FEATURES` gives them; `None` until they are first asked for, and once the
     /// threads are read again, so that a change to delta's config counts.
@@ -371,10 +389,13 @@ impl OpenThreads {
     pub fn for_workspace(backend: Rc<workspace::WorkspaceThreads>) -> Res<Self> {
         let threads = backend.threads()?;
         let working = backend.working()?;
+        let answers = backend.answers()?;
         Ok(Self {
             backend,
             threads: RefCell::new(threads),
             working: RefCell::new(working),
+            answers: RefCell::new(answers),
+            dismissed_answers: RefCell::new(std::collections::HashSet::new()),
             options: RefCell::new(None),
             editor: RefCell::new(None),
             now: std::cell::Cell::new(None),
@@ -417,6 +438,8 @@ impl OpenThreads {
         Ok(Self {
             threads: RefCell::new(threads),
             working: RefCell::new(threads_backend.working()?),
+            answers: RefCell::new(threads_backend.answers()?),
+            dismissed_answers: RefCell::new(std::collections::HashSet::new()),
             options: RefCell::new(None),
             editor: RefCell::new(None),
             now: std::cell::Cell::new(None),
@@ -455,6 +478,33 @@ impl OpenThreads {
         })
     }
 
+    /// What agents have done on messages about the whole workspace/PR, to compare before and after
+    /// reading the threads again: a change is news to show in the message area.
+    pub fn whole_activity(&self) -> String {
+        let working: Vec<_> = self
+            .working
+            .borrow()
+            .iter()
+            .filter(|m| m.thread.is_none())
+            .map(|m| (m.since, m.delivered, m.progress.clone()))
+            .collect();
+        let answers: Vec<_> = self
+            .answers
+            .borrow()
+            .iter()
+            .map(|a| a.message.clone())
+            .collect();
+        format!("{working:?} {answers:?}")
+    }
+
+    /// Dismiss the answers read so far, as the person has pressed a key since they were shown.
+    pub fn dismiss_answers(&self) {
+        let mut dismissed = self.dismissed_answers.borrow_mut();
+        for answer in self.answers.borrow().iter() {
+            dismissed.insert(answer.message.clone());
+        }
+    }
+
     /// The PR state, if this screen is a PR (none for workspace files).
     pub(crate) fn pr(&self) -> Option<&PrState> {
         self.pr.as_ref()
@@ -466,6 +516,7 @@ impl OpenThreads {
         let version = self.pr.as_ref().and_then(|pr| pr.version.get());
         *self.threads.borrow_mut() = threads_in(self.backend.as_ref(), version)?;
         *self.working.borrow_mut() = self.backend.working()?;
+        *self.answers.borrow_mut() = self.backend.answers()?;
         *self.commit_resolution.borrow_mut() = None;
         if let Some(pr) = &self.pr {
             pr.reread(&self.threads.borrow())?;

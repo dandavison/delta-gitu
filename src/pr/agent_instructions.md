@@ -234,14 +234,20 @@ EOF
 Each progress replaces the last, and your reply replaces it, so the person sees one comment that
 grows into your answer. Give the same `--agent` to `threads progress` and `threads reply`.
 
-For a whole-PR message that does not target a single thread (such as `@/review`, `@/walkthrough`,
-or a general PR question), show your progress in the PR status bar at each step, and clear it with
-`--done` when finished (`review walkthrough set` clears it automatically):
+For a message about the whole PR or workspace rather than one thread (such as `@/review`,
+`@/walkthrough`, or a general question), show your progress in the bottom bar at each step with
+`threads progress` and no thread id, and clear it with `--done` when finished (`review walkthrough
+set` clears it automatically):
 
 ```sh
-delta tui review progress --agent <your-name> "Reading changed files..."
-delta tui review progress --done
+delta tui threads progress --agent <your-name> <<'EOF'
+Reading changed files...
+EOF
+delta tui threads progress --done
 ```
+
+To answer the message itself, rather than a comment, run `threads reply` with no thread id. The
+answer shows in the bottom bar, so keep it short.
 
 Then run `delta tui threads listen` again. A message sent while you work
 is kept, and the next listen prints it at once. Each message is printed only once, so run one

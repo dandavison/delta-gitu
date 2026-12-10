@@ -513,7 +513,7 @@ pub(crate) mod cli {
                 base,
             } => {
                 let body = read_body(input, "reply")?;
-                let id = match resolve_target(
+                let target = resolve_target(
                     repo,
                     github,
                     *workspace,
@@ -523,7 +523,20 @@ pub(crate) mod cli {
                     agent,
                     agent_session,
                     false,
-                )? {
+                )?;
+                let Some(thread) = thread else {
+                    if *draft {
+                        return Err(Error::LocalPr(
+                            "An answer to a message is never posted to GitHub: give a thread's id to reply in the draft review"
+                                .to_owned(),
+                        ));
+                    }
+                    return match target {
+                        CliTarget::Workspace(ws) => ws.answer_message(&body, agent.as_deref()),
+                        CliTarget::Pr(pr) => pr.answer_message(&body, agent.as_deref()),
+                    };
+                };
+                let id = match target {
                     CliTarget::Workspace(ws) => {
                         if *draft {
                             return Err(Error::LocalPr(
@@ -543,6 +556,7 @@ pub(crate) mod cli {
             }
             ThreadsCommand::Progress {
                 thread,
+                done,
                 agent,
                 agent_session,
                 workspace,
@@ -550,8 +564,7 @@ pub(crate) mod cli {
                 head,
                 base,
             } => {
-                let body = read_body(input, "progress")?;
-                match resolve_target(
+                let target = resolve_target(
                     repo,
                     github,
                     *workspace,
@@ -561,9 +574,19 @@ pub(crate) mod cli {
                     agent,
                     agent_session,
                     false,
-                )? {
-                    CliTarget::Workspace(ws) => ws.progress(thread, &body),
-                    CliTarget::Pr(pr) => pr.progress(thread, &body),
+                )?;
+                if *done {
+                    return match target {
+                        CliTarget::Workspace(ws) => ws.finish_progress(),
+                        CliTarget::Pr(pr) => pr.finish_review_progress(),
+                    };
+                }
+                let body = read_body(input, "progress")?;
+                match (target, thread) {
+                    (CliTarget::Workspace(ws), Some(thread)) => ws.progress(thread, &body),
+                    (CliTarget::Pr(pr), Some(thread)) => pr.progress(thread, &body),
+                    (CliTarget::Workspace(ws), None) => ws.whole_progress(&body, agent.as_deref()),
+                    (CliTarget::Pr(pr), None) => pr.review_progress(&body, agent.as_deref()),
                 }
             }
             ThreadsCommand::Edit {

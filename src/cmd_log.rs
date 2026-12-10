@@ -43,10 +43,17 @@ impl CmdLog {
         self.entries.push(Arc::new(RwLock::new(entry)));
     }
 
+    /// Remove the info messages, keeping errors and commands.
+    pub fn remove_info(&mut self) {
+        self.entries
+            .retain(|entry| !matches!(&*entry.read().unwrap(), CmdLogEntry::Info(_)));
+    }
+
     pub fn clear(&mut self) {
         self.entries.clear();
     }
 
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

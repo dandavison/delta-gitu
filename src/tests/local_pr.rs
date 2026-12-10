@@ -5557,3 +5557,60 @@ fn local_review_summary_uses_review_terminology_without_pr() {
     assert!(!header.contains("PR"), "{header}");
     assert!(!header.contains("not on GitHub"), "{header}");
 }
+
+/// `threads progress` with no thread shows an agent's progress on a message about the whole review
+/// in the bottom bar, and `--done` clears it.
+#[test]
+fn threads_progress_with_no_thread_shows_in_the_bottom_bar_until_done() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    let mut app = init_app(&mut ctx);
+
+    // `j` clears "Message sent".
+    ctx.update(&mut app, keys("RRgg@testing<enter>j"));
+    review_cli(&ctx.dir, &["listen", "--agent", "claude"]);
+
+    review_cli_with_input(
+        &ctx.dir,
+        &["progress", "--agent", "claude"],
+        "Step 1 of 2\n",
+    )
+    .unwrap();
+    ctx.update(&mut app, keys("gr"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("Step 1 of 2"), "{screen}");
+
+    review_cli(&ctx.dir, &["progress", "--done"]);
+    ctx.update(&mut app, keys("gr"));
+    let screen = ctx.redact_buffer();
+    assert!(!screen.contains("Step 1 of 2"), "{screen}");
+    assert!(!screen.contains("agent working"), "{screen}");
+}
+
+/// An agent answers a message about the whole review with `threads reply` and no thread id, and
+/// the answer shows in the bottom message area until the next key.
+#[test]
+fn an_agents_answer_to_a_message_about_the_whole_review_shows_at_the_bottom() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    let mut app = init_app(&mut ctx);
+
+    // `j` clears "Message sent".
+    ctx.update(&mut app, keys("RRgg@say hello<enter>j"));
+    let printed = review_cli(&ctx.dir, &["listen", "--agent", "claude"]);
+    assert!(
+        printed
+            .contains("delta tui threads reply --head feature --base main --agent <your-name> <<"),
+        "{printed}"
+    );
+
+    review_cli_with_input(&ctx.dir, &["reply", "--agent", "claude"], "Hello there\n").unwrap();
+    ctx.update(&mut app, keys("gr"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("claude: Hello there"), "{screen}");
+    assert!(!screen.contains("agent working"), "{screen}");
+
+    ctx.update(&mut app, keys("j"));
+    let screen = ctx.redact_buffer();
+    assert!(!screen.contains("Hello there"), "{screen}");
+}

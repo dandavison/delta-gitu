@@ -119,7 +119,11 @@ pub(crate) fn ui(term: &mut TermBackend, state: &mut State) -> Res<()> {
 /// The menu, agent status bar, command log, prompt and picker, which sit below the screen.
 fn layout_panels<'a>(layout: &mut UiTree<'a>, state: &'a State, size: (u16, u16)) {
     menu::layout_menu(layout, state, size);
-    layout_agent_status(layout, state, size.0 as usize);
+    // One message area: the command log's entries, which clear on the next key, take it from the
+    // agent's status.
+    if !cmd_log::shows_anything(&state.current_cmd_log, state.debug) {
+        layout_agent_status(layout, state, size.0 as usize);
+    }
     cmd_log::layout_cmd_log(
         layout,
         &state.current_cmd_log,
@@ -169,6 +173,7 @@ fn layout_agent_status<'a>(layout: &mut UiTree<'a>, state: &'a State, width: usi
             ..Default::default()
         }
     };
+    let mut lines = status.text.lines();
     layout.row(opts(), |layout| {
         if status.delivered {
             layout_span(layout, (" ● ".into(), status.pulse_style));
@@ -178,11 +183,14 @@ fn layout_agent_status<'a>(layout: &mut UiTree<'a>, state: &'a State, width: usi
         layout_span(
             layout,
             (
-                format!("{}: {}", status.label, status.text).into(),
+                format!("{}: {}", status.label, lines.next().unwrap_or_default()).into(),
                 text_style,
             ),
         );
     });
+    for line in lines {
+        layout_line(layout, format!("   {line}").into(), text_style);
+    }
 }
 
 /// How many rows the panels take, by laying them out on their own.

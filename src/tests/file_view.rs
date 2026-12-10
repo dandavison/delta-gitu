@@ -1678,3 +1678,127 @@ fn a_rendered_comment_line_wider_than_the_box_is_wrapped_to_it() {
     assert!(rows.iter().all(|row| row.contains('│')), "{screen}");
     assert!(rows.last().unwrap().contains("last"), "{screen}");
 }
+
+/// A message about the whole workspace, sent with `@` on a row with no thread, shows in the bottom
+/// bar while the agent works on it, with its progress, until the agent says it is done.
+#[test]
+fn an_agent_shows_progress_on_a_message_about_the_whole_workspace() {
+    let mut ctx = setup_clone!();
+    setup_notes(&mut ctx);
+    let mut app = init_app(&mut ctx);
+
+    // `j` clears "Message sent".
+    ctx.update(&mut app, keys(".notes<enter>@testing<enter>j"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("agent: waiting for agent"), "{screen}");
+
+    let printed = review_cli(&ctx.dir, &["listen", "--workspace", "--agent", "claude"]);
+    assert!(
+        printed.contains("delta tui threads progress --workspace --agent <your-name> <<"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("delta tui threads progress --workspace --done"),
+        "{printed}"
+    );
+    ctx.update(&mut app, keys("gr"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("agent working"), "{screen}");
+
+    super::local_pr::review_cli_with_input(
+        &ctx.dir,
+        &["progress", "--workspace", "--agent", "claude"],
+        "Step 1 of 2\n",
+    )
+    .unwrap();
+    ctx.update(&mut app, keys("gr"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("Step 1 of 2"), "{screen}");
+
+    review_cli(&ctx.dir, &["progress", "--workspace", "--done"]);
+    ctx.update(&mut app, keys("gr"));
+    let screen = ctx.redact_buffer();
+    assert!(!screen.contains("Step 1 of 2"), "{screen}");
+    assert!(!screen.contains("agent working"), "{screen}");
+}
+
+/// An agent answers a message about the whole workspace with `threads reply` and no thread id, and
+/// the answer shows in the bottom message area until the next key.
+#[test]
+fn an_agents_answer_to_a_message_about_the_whole_workspace_shows_at_the_bottom() {
+    let mut ctx = setup_clone!();
+    setup_notes(&mut ctx);
+    let mut app = init_app(&mut ctx);
+
+    // `j` clears "Message sent".
+    ctx.update(&mut app, keys(".notes<enter>@say hello<enter>j"));
+    let printed = review_cli(&ctx.dir, &["listen", "--workspace", "--agent", "claude"]);
+    assert!(
+        printed.contains("delta tui threads reply --workspace --agent <your-name> <<"),
+        "{printed}"
+    );
+
+    super::local_pr::review_cli_with_input(
+        &ctx.dir,
+        &["reply", "--workspace", "--agent", "claude"],
+        "Hello there\nSecond line\n",
+    )
+    .unwrap();
+    ctx.update(&mut app, keys("gr"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("claude: Hello there"), "{screen}");
+    assert!(screen.contains("Second line"), "{screen}");
+    assert!(!screen.contains("agent working"), "{screen}");
+
+    ctx.update(&mut app, keys("j"));
+    let screen = ctx.redact_buffer();
+    assert!(!screen.contains("Hello there"), "{screen}");
+}
+
+/// With `refresh_on_file_change`, an agent's pickup, progress and answer to a message about the
+/// whole workspace each take the message area from "Message sent" as they arrive, with no key
+/// pressed.
+#[test]
+fn an_agents_updates_take_the_message_area_as_they_arrive() {
+    let mut ctx = setup_clone!();
+    setup_notes(&mut ctx);
+    ctx.config().general.refresh_on_file_change.enabled = true;
+    let mut app = init_app(&mut ctx);
+    ctx.update(&mut app, keys(".notes<enter>@say hello<enter>"));
+    assert!(ctx.redact_buffer().contains("Message sent"));
+    // The watcher starts on a thread of its own.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+
+    let wait_for = |ctx: &mut TestContext, app: &mut crate::app::App, text: &str| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ctx.redact_buffer().contains(text) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{text}:\n{}",
+                ctx.redact_buffer()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            app.update(&mut ctx.term, None).unwrap();
+        }
+    };
+
+    review_cli(&ctx.dir, &["listen", "--workspace", "--agent", "claude"]);
+    wait_for(&mut ctx, &mut app, "agent working");
+    assert!(!ctx.redact_buffer().contains("Message sent"));
+
+    super::local_pr::review_cli_with_input(
+        &ctx.dir,
+        &["progress", "--workspace", "--agent", "claude"],
+        "Step 1 of 2\n",
+    )
+    .unwrap();
+    wait_for(&mut ctx, &mut app, "Step 1 of 2");
+
+    super::local_pr::review_cli_with_input(
+        &ctx.dir,
+        &["reply", "--workspace", "--agent", "claude"],
+        "Hello there\n",
+    )
+    .unwrap();
+    wait_for(&mut ctx, &mut app, "claude: Hello there");
+}

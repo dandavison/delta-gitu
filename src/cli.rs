@@ -278,8 +278,9 @@ pub enum ThreadsCommand {
     },
     /// Reply to a thread, with the reply read from stdin.
     Reply {
-        /// The thread's id, as `delta tui threads show` prints it.
-        thread: String,
+        /// The thread's id, as `delta tui threads show` prints it. With none, the reply answers
+        /// the latest message about the whole PR or workspace, and shows in the bottom bar.
+        thread: Option<String>,
         /// The name of the agent writing the reply, shown with it.
         #[clap(long)]
         agent: Option<String>,
@@ -303,11 +304,15 @@ pub enum ThreadsCommand {
         #[clap(long)]
         base: Option<String>,
     },
-    /// Show an agent's progress on a thread, with the progress read from stdin, as its unfinished
-    /// comment there. Each progress replaces the last, and the agent's reply replaces it.
+    /// Show an agent's progress, read from stdin: on a thread as its unfinished comment there, or,
+    /// with no thread, on a message about the whole PR or workspace in the bottom bar. Each
+    /// progress replaces the last, and the agent's reply replaces it.
     Progress {
         /// The thread's id, as `delta tui threads show` prints it.
-        thread: String,
+        thread: Option<String>,
+        /// Clear the progress on a message about the whole PR or workspace from the bottom bar.
+        #[clap(long, conflicts_with = "thread")]
+        done: bool,
         /// The name of the agent writing the progress, shown with it.
         #[clap(long)]
         agent: Option<String>,

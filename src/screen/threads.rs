@@ -1757,8 +1757,9 @@ pub(crate) struct AgentStatus {
     pub pulse_style: Style,
 }
 
-/// Active PR-wide / workspace-wide agent status for `pr`, if a named request or progress update is
-/// in flight and has not timed out.
+/// Status of the latest message about the whole PR or workspace that an agent has not finished
+/// and that has not timed out, or else an agent's answer to one that has not timed out or been
+/// dismissed.
 pub(crate) fn active_agent_status(
     pr: &OpenThreads,
     decoration_style: Style,
@@ -1770,11 +1771,24 @@ pub(crate) fn active_agent_status(
         .now
         .get()
         .unwrap_or_else(|| chrono::Local::now().fixed_offset());
-    let latest = working
+    let Some(latest) = working
         .iter()
         .filter(|m| m.thread.is_none() && now - m.since < timeout)
-        .filter(|m| m.label.is_some() || m.progress.is_some())
-        .max_by_key(|m| m.since)?;
+        .max_by_key(|m| m.since)
+    else {
+        let dismissed = pr.dismissed_answers.borrow();
+        let answers = pr.answers.borrow();
+        let answer = answers
+            .iter()
+            .filter(|a| now - a.at < timeout && !dismissed.contains(&a.message))
+            .max_by_key(|a| a.at)?;
+        return Some(AgentStatus {
+            label: answer.agent.clone().unwrap_or_else(|| "agent".to_owned()),
+            text: answer.body.clone(),
+            delivered: true,
+            pulse_style: decoration_style,
+        });
+    };
     let label = latest.label.clone().unwrap_or_else(|| "agent".to_owned());
     let text = if !latest.delivered {
         "waiting for agent".to_owned()

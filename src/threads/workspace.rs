@@ -805,12 +805,42 @@ impl WorkspaceThreads {
                 done_at: None,
                 label: label.map(str::to_owned),
                 progress: None,
+                answer: None,
             });
         }
         self.update_file(|file| {
             file.messages.extend(to_store);
         })?;
         Ok(started)
+    }
+
+    /// Record `agent`'s progress on the latest message about the whole workspace, for the bottom
+    /// bar.
+    pub fn whole_progress(&self, body: &str, agent: Option<&str>) -> Res<()> {
+        let body = body.trim();
+        if body.is_empty() {
+            return Err(Error::Threads(
+                "Progress message cannot be empty".to_owned(),
+            ));
+        }
+        self.update_file(|file| {
+            super::store::set_pr_progress(&mut file.messages, "agent", body, agent);
+        })
+    }
+
+    /// Record `agent`'s answer to the latest message about the whole workspace, for the bottom bar.
+    pub fn answer_message(&self, body: &str, agent: Option<&str>) -> Res<()> {
+        let mut result = Ok(());
+        self.update_file(|file| {
+            result =
+                super::store::answer_whole_message(&mut file.messages, body, agent, "workspace");
+        })?;
+        result.map_err(Error::Threads)
+    }
+
+    /// Mark the messages about the whole workspace done, clearing the bottom bar.
+    pub fn finish_progress(&self) -> Res<()> {
+        self.update_file(|file| super::store::finish_pr_messages(&mut file.messages))
     }
 
     /// Record an in-band agent progress comment on `thread_id` (or message progress if `None`).
@@ -1064,30 +1094,26 @@ impl WorkspaceThreads {
                         in this thread. Do not run `delta tui threads reply` or `delta tui threads \
                         progress`.\n";
             } else {
-                let (what, thread) = match message.thread.as_deref() {
-                    Some(thread) => ("reply in the thread", thread),
-                    None => (
-                        "reply in the thread of each comment you answer",
-                        "<thread-id>",
-                    ),
-                };
                 let agent_name = message.to.as_deref().unwrap_or("<your-name>");
-                out += &format!(
-                    "\nWhile you work, show your progress in the thread at each step, not only at the start, \
-                     with what you have done so far, and what you are doing now, on stdin. Each progress \
-                     replaces the last, and your reply replaces it:\n\n\
-                     ```sh\n\
-                     delta tui threads progress {thread} {target} --agent {agent_name} <<'EOF'\n\
-                     <your progress>\n\
-                     EOF\n\
-                     ```\n\
-                     \nTo answer, {what}, with the reply on stdin:\n\n\
-                     ```sh\n\
-                     delta tui threads reply {thread} {target} --agent {agent_name} <<'EOF'\n\
-                     <your reply>\n\
-                     EOF\n\
-                     ```\n"
-                );
+                out += &match message.thread.as_deref() {
+                    Some(thread) => format!(
+                        "\nWhile you work, show your progress in the thread at each step, not only at the start, \
+                         with what you have done so far, and what you are doing now, on stdin. Each progress \
+                         replaces the last, and your reply replaces it:\n\n\
+                         ```sh\n\
+                         delta tui threads progress {thread} {target} --agent {agent_name} <<'EOF'\n\
+                         <your progress>\n\
+                         EOF\n\
+                         ```\n\
+                         \nTo answer, reply in the thread, with the reply on stdin:\n\n\
+                         ```sh\n\
+                         delta tui threads reply {thread} {target} --agent {agent_name} <<'EOF'\n\
+                         <your reply>\n\
+                         EOF\n\
+                         ```\n"
+                    ),
+                    None => whole_answer_markdown(&target, &target, agent_name),
+                };
             }
         }
         Ok(out)
@@ -1291,6 +1317,10 @@ impl ThreadsBackend for WorkspaceThreads {
         Ok(working_messages(&self.read_file()?.messages))
     }
 
+    fn answers(&self) -> Res<Vec<super::Answered>> {
+        Ok(super::store::answered_messages(&self.read_file()?.messages))
+    }
+
     fn as_workspace(&self) -> Option<&WorkspaceThreads> {
         Some(self)
     }
@@ -1387,4 +1417,36 @@ fn commit_file_lines(repo: &Repository, oid: &str, side: Side, path: &str) -> Ve
         .lines()
         .map(str::to_owned)
         .collect()
+}
+
+/// How to answer a message about the whole workspace or PR, whose threads `target` selects, and
+/// `reply_target` selects for a reply.
+pub(crate) fn whole_answer_markdown(target: &str, reply_target: &str, agent_name: &str) -> String {
+    format!(
+        "\nWhile you work, show your progress in the bottom bar at each step, not only at the start, \
+         with what you have done so far, and what you are doing now, on stdin. Each progress \
+         replaces the last:\n\n\
+         ```sh\n\
+         delta tui threads progress {target} --agent {agent_name} <<'EOF'\n\
+         <your progress>\n\
+         EOF\n\
+         ```\n\
+         \nTo answer a comment, reply in its thread, with the reply on stdin:\n\n\
+         ```sh\n\
+         delta tui threads reply <thread-id> {reply_target} --agent {agent_name} <<'EOF'\n\
+         <your reply>\n\
+         EOF\n\
+         ```\n\
+         \nTo answer the message itself, reply with no thread id. Your answer shows in the bottom \
+         bar, so keep it short:\n\n\
+         ```sh\n\
+         delta tui threads reply {target} --agent {agent_name} <<'EOF'\n\
+         <your answer>\n\
+         EOF\n\
+         ```\n\
+         \nIf you don't answer the message itself, clear the bottom bar when you have finished:\n\n\
+         ```sh\n\
+         delta tui threads progress {target} --done\n\
+         ```\n"
+    )
 }

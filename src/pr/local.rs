@@ -1060,6 +1060,20 @@ impl LocalBackend {
         })
     }
 
+    /// Record `agent`'s answer to the latest message about the whole review, for the bottom bar.
+    pub fn answer_message(&self, body: &str, agent: Option<&str>) -> Res<()> {
+        let mut result = Ok(());
+        self.store.update(|file| {
+            result = crate::threads::store::answer_whole_message(
+                &mut file.messages,
+                body,
+                agent,
+                "review",
+            );
+        })?;
+        result.map_err(Error::LocalPr)
+    }
+
     /// Mark active PR-wide progress done and clear the bottom status bar.
     pub fn finish_review_progress(&self) -> Res<()> {
         self.store.update(|file| {
@@ -2163,6 +2177,7 @@ impl LocalBackend {
                 done_at: None,
                 label: label.map(str::to_owned),
                 progress: None,
+                answer: None,
             });
         }
         self.store.update(|file| {
@@ -3268,6 +3283,12 @@ impl ThreadsBackend for LocalBackend {
         Ok(working_messages(&self.store.read()?.messages))
     }
 
+    fn answers(&self) -> Res<Vec<crate::threads::Answered>> {
+        Ok(crate::threads::store::answered_messages(
+            &self.store.read()?.messages,
+        ))
+    }
+
     fn as_local(&self) -> Option<&LocalBackend> {
         Some(self)
     }
@@ -3719,22 +3740,14 @@ fn answer_markdown(head: &str, base: &str, thread: Option<&str>, to: Option<&str
              EOF\n\
              ```\n"
         ),
-        None => format!(
-            "\nWhile you work, show your progress in the PR status bar at each step:\n\n\
-             ```sh\n\
-             delta tui review progress --head {head} --base {base} --agent {agent_name} \"<your progress>\"\n\
-             ```\n\
-             \nWhen finished, clear the status bar (`review walkthrough set` clears it automatically):\n\n\
-             ```sh\n\
-             delta tui review progress --done --head {head} --base {base}\n\
-             ```\n\
-             \nTo answer an existing thread, reply local-only with the reply on stdin:\n\n\
-             ```sh\n\
-             delta tui threads reply <thread-id> --head {head} --base {base} --local --agent {agent_name} <<'EOF'\n\
-             <your reply>\n\
-             EOF\n\
-             ```\n"
-        ),
+        None => {
+            let target = format!("--head {head} --base {base}");
+            crate::threads::workspace::whole_answer_markdown(
+                &target,
+                &format!("{target} --local"),
+                agent_name,
+            )
+        }
     }
 }
 

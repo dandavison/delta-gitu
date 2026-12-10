@@ -871,6 +871,25 @@ fn bb_with_pr_number_checks_out_github_pr() {
     );
 }
 
+/// The bottom of the screen has one message area. A message such as "Message sent" takes it
+/// until the next key, and then the agent's status shows there.
+#[test]
+fn a_message_takes_the_message_area_from_the_agent_status_until_the_next_key() {
+    let mut ctx = setup_clone!();
+    local_pr::setup(&mut ctx);
+    let mut app = local_pr::init_app(&mut ctx);
+
+    ctx.update(&mut app, keys("RRgg@/walkthrough<enter>"));
+    let sent = ctx.redact_buffer();
+    assert!(sent.contains("Message sent"), "{sent}");
+    assert!(!sent.contains("waiting for agent"), "{sent}");
+
+    ctx.update(&mut app, keys("j"));
+    let after = ctx.redact_buffer();
+    assert!(!after.contains("Message sent"), "{after}");
+    assert!(after.contains("walkthrough: waiting for agent"), "{after}");
+}
+
 /// Requesting a walkthrough via `@/walkthrough` shows a queued status bar at the bottom of the
 /// screen, switches to pulsing progress when the agent posts `review progress`, and clears once
 /// `review walkthrough set` finishes.
@@ -880,7 +899,8 @@ fn walkthrough_request_shows_bottom_agent_status_and_progress_until_set() {
     local_pr::setup(&mut ctx);
     let mut app = local_pr::init_app(&mut ctx);
 
-    ctx.update(&mut app, keys("RRgg@/walkthrough<enter>"));
+    // The key clears "Message sent", which takes the message area from the agent's status.
+    ctx.update(&mut app, keys("RRgg@/walkthrough<enter>j"));
     let queued = ctx.redact_buffer();
     assert!(
         queued.contains("walkthrough: waiting for agent"),
@@ -951,7 +971,8 @@ fn review_request_shows_bottom_agent_status_and_clears_on_progress_done() {
     local_pr::setup(&mut ctx);
     let mut app = local_pr::init_app(&mut ctx);
 
-    ctx.update(&mut app, keys("RRgg@/review<enter>"));
+    // The key clears "Message sent", which takes the message area from the agent's status.
+    ctx.update(&mut app, keys("RRgg@/review<enter>j"));
     let queued = ctx.redact_buffer();
     assert!(
         queued.contains("review: waiting for agent"),

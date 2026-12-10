@@ -15,7 +15,7 @@ pub(crate) fn layout_cmd_log<'a>(
     width: usize,
     debug: bool,
 ) {
-    if log.is_empty() || log.entries.iter().all(|entry| !shown(entry, debug)) {
+    if !shows_anything(log, debug) {
         return;
     }
 
@@ -29,6 +29,11 @@ pub(crate) fn layout_cmd_log<'a>(
             layout_entry(layout, entry, config);
         }
     });
+}
+
+/// Whether the log has an entry to show.
+pub(crate) fn shows_anything(log: &CmdLog, debug: bool) -> bool {
+    log.entries.iter().any(|entry| shown(entry, debug))
 }
 
 /// How often the spinner beside a running command turns.

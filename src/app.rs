@@ -605,10 +605,14 @@ impl App {
     /// after an external pull/reset) or an out-of-step branch now matches its
     /// remote tracking ref, returns that PR so the caller can ask GitHub for
     /// its updated state.
+    /// An agent's news on a message about the whole workspace/PR takes the message area from an
+    /// info message, such as "Message sent", but not from an error.
     fn reread_review_threads(&mut self) -> Res<Option<Rc<crate::pr::OpenThreads>>> {
         let mut to_ask = None;
+        let mut agent_news = false;
         for screen in &self.state.screens {
             if let Some(threads) = &screen.threads {
+                let activity = threads.whole_activity();
                 if threads.backend.as_workspace().is_some() {
                     threads.reread_threads()?;
                 } else if let Some(local) = threads.backend.as_local() {
@@ -631,7 +635,11 @@ impl App {
                             .to_owned(),
                     ));
                 }
+                agent_news |= threads.whole_activity() != activity;
             }
+        }
+        if agent_news {
+            self.state.current_cmd_log.remove_info();
         }
         Ok(to_ask)
     }
@@ -762,6 +770,11 @@ impl App {
                 if self.state.pending_cmd.is_none() {
                     self.state.current_cmd_log.clear();
                     self.state.flash_until = None;
+                    if let Some(threads) =
+                        self.state.screens.last().and_then(|s| s.threads.as_ref())
+                    {
+                        threads.dismiss_answers();
+                    }
                 }
 
                 // The key received changes as shift is pressed: '/' becomes '?'
