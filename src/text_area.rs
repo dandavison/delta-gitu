@@ -31,6 +31,14 @@ pub(crate) struct TextArea {
     goal_column: Option<usize>,
     /// What was deleted last, for `ctrl+y` to put back.
     killed: String,
+    /// The text and cursor before each edit, for `ctrl+z` to go back to.
+    undo: Vec<(String, usize)>,
+    /// The text and cursor that `ctrl+z` went back from, for `ctrl+shift+z` to go forward to.
+    /// Any other edit empties it.
+    redo: Vec<(String, usize)>,
+    /// The char typed last, if the last key typed one: typing joins it in one undo step, up to
+    /// the start of the next word.
+    typed: Option<char>,
 }
 
 impl TextArea {
@@ -73,8 +81,15 @@ impl TextArea {
         (row, column)
     }
 
-    /// Insert `text` where the cursor is, as a paste does.
+    /// Insert `text` where the cursor is, as a paste does, in one undo step.
     pub(crate) fn insert_str(&mut self, text: &str) {
+        self.undo.push((self.value.clone(), self.cursor));
+        self.redo.clear();
+        self.typed = None;
+        self.insert(text);
+    }
+
+    fn insert(&mut self, text: &str) {
         let mut chars = self.chars();
         let inserted: Vec<char> = text.chars().collect();
         let count = inserted.len();
@@ -92,17 +107,32 @@ impl TextArea {
         }
         let ctrl = |c: char| (KeyCode::Char(c), KeyModifiers::CONTROL);
         let code_and_modifiers = (key.code, key.modifiers);
+        match code_and_modifiers {
+            c if c == ctrl('z') => return self.step_back(),
+            // The app takes shift off a char, leaving it upper case.
+            (KeyCode::Char('Z'), m) if m == KeyModifiers::CONTROL | KeyModifiers::SHIFT => {
+                return self.step_forward();
+            }
+            c if c == ctrl('Z') => return self.step_forward(),
+            _ => {}
+        }
+        let typed = match code_and_modifiers {
+            (KeyCode::Char(c), KeyModifiers::NONE | KeyModifiers::SHIFT) => Some(c),
+            _ => None,
+        };
+        let last_typed = std::mem::replace(&mut self.typed, typed);
+        let before = (self.value.clone(), self.cursor);
         let outcome = match code_and_modifiers {
             // Only ctrl+s: some terminals send shift+enter as alt+enter, and people mean either
             // as a new line.
             c if c == ctrl('s') => return Outcome::Submit,
             (KeyCode::Esc, _) => return Outcome::Leave,
             (KeyCode::Enter, _) => {
-                self.insert_str("\n");
+                self.insert("\n");
                 Outcome::Edited
             }
             (KeyCode::Char(c), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                self.insert_str(&c.to_string());
+                self.insert(&c.to_string());
                 Outcome::Edited
             }
             (KeyCode::Up, _) => return self.move_vertically(width, false),
@@ -146,14 +176,53 @@ impl TextArea {
             }
             c if c == ctrl('y') => {
                 let killed = self.killed.clone();
-                self.insert_str(&killed);
+                self.insert(&killed);
                 Outcome::Edited
             }
             c if c == ctrl('t') => self.transpose(),
             _ => return Outcome::Ignored,
         };
+        if self.value != before.0 {
+            let joins_last_step = matches!(
+                (last_typed, typed),
+                (Some(last), Some(c)) if !(last.is_whitespace() && !c.is_whitespace())
+            );
+            if !joins_last_step {
+                self.undo.push(before);
+            }
+            self.redo.clear();
+        }
         self.goal_column = None;
         outcome
+    }
+
+    /// Go back to the text and cursor before the last edit.
+    fn step_back(&mut self) -> Outcome {
+        let Some((value, cursor)) = self.undo.pop() else {
+            return Outcome::Ignored;
+        };
+        let current = self.restore(value, cursor);
+        self.redo.push(current);
+        Outcome::Edited
+    }
+
+    /// Go forward to the text and cursor that [`Self::step_back`] went back from.
+    fn step_forward(&mut self) -> Outcome {
+        let Some((value, cursor)) = self.redo.pop() else {
+            return Outcome::Ignored;
+        };
+        let current = self.restore(value, cursor);
+        self.undo.push(current);
+        Outcome::Edited
+    }
+
+    /// Set the text and cursor, returning what they were.
+    fn restore(&mut self, value: String, cursor: usize) -> (String, usize) {
+        self.typed = None;
+        self.goal_column = None;
+        let before = (std::mem::replace(&mut self.value, value), self.cursor);
+        self.cursor = cursor;
+        before
     }
 
     fn chars(&self) -> Vec<char> {
