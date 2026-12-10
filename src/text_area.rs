@@ -542,4 +542,75 @@ mod tests {
         ctrl(&mut area, 't');
         assert_eq!(area.value(), "acb");
     }
+
+    fn redo(area: &mut TextArea) -> Outcome {
+        area.handle_key(
+            key(
+                KeyCode::Char('Z'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            ),
+            WIDTH,
+        )
+    }
+
+    #[test]
+    fn ctrl_z_undoes_typing_a_word_at_a_time() {
+        let mut area = typed("one two");
+        assert_eq!(ctrl(&mut area, 'z'), Outcome::Edited);
+        assert_eq!(area.value(), "one ");
+        press(&mut area, KeyCode::Char('x'));
+        assert_eq!(area.value(), "one x");
+        ctrl(&mut area, 'z');
+        ctrl(&mut area, 'z');
+        assert_eq!(area.value(), "");
+        assert_eq!(ctrl(&mut area, 'z'), Outcome::Ignored);
+    }
+
+    #[test]
+    fn ctrl_z_puts_back_what_a_deletion_took_with_the_cursor_where_it_was() {
+        let mut area = typed("hello world");
+        ctrl(&mut area, 'w');
+        ctrl(&mut area, 'u');
+        assert_eq!(area.value(), "");
+        ctrl(&mut area, 'z');
+        assert_eq!(area.value(), "hello ");
+        ctrl(&mut area, 'z');
+        assert_eq!(area.value(), "hello world");
+        press(&mut area, KeyCode::Char('!'));
+        assert_eq!(area.value(), "hello world!");
+    }
+
+    #[test]
+    fn typing_after_moving_is_undone_on_its_own() {
+        let mut area = typed("ab");
+        press(&mut area, KeyCode::Left);
+        press(&mut area, KeyCode::Char('x'));
+        assert_eq!(area.value(), "axb");
+        ctrl(&mut area, 'z');
+        assert_eq!(area.value(), "ab");
+    }
+
+    #[test]
+    fn a_paste_is_undone_whole() {
+        let mut area = typed("a ");
+        area.insert_str("pasted text");
+        ctrl(&mut area, 'z');
+        assert_eq!(area.value(), "a ");
+    }
+
+    #[test]
+    fn ctrl_shift_z_redoes_until_something_new_is_typed() {
+        let mut area = typed("one two");
+        ctrl(&mut area, 'z');
+        ctrl(&mut area, 'z');
+        assert_eq!(redo(&mut area), Outcome::Edited);
+        assert_eq!(area.value(), "one ");
+        redo(&mut area);
+        assert_eq!(area.value(), "one two");
+        assert_eq!(redo(&mut area), Outcome::Ignored);
+        ctrl(&mut area, 'z');
+        press(&mut area, KeyCode::Char('x'));
+        assert_eq!(redo(&mut area), Outcome::Ignored);
+        assert_eq!(area.value(), "one x");
+    }
 }

@@ -178,6 +178,21 @@ fn ctrl_s_adds_a_comment_on_the_line_to_a_draft_review() {
 }
 
 #[test]
+fn ctrl_z_in_the_comment_box_undoes_typing() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    let mut app = init_app(&mut ctx);
+    ctx.update(&mut app, keys("RR/new<enter>ihello world<ctrl+z><ctrl+s>"));
+
+    let screen = ctx.redact_buffer();
+    let lines: Vec<&str> = screen.lines().collect();
+    let new = lines.iter().position(|line| line.contains("+new")).unwrap();
+    assert!(lines[new + 1].contains("CI ["), "{screen}");
+    assert!(lines[new + 2].contains("hello"), "{screen}");
+    assert!(!screen.contains("world"), "{screen}");
+}
+
+#[test]
 fn a_comment_is_there_when_the_pr_is_opened_again() {
     let mut ctx = setup_clone!();
     setup(&mut ctx);
