@@ -606,11 +606,14 @@ impl App {
     /// remote tracking ref, returns that PR so the caller can ask GitHub for
     /// its updated state.
     /// An agent's news on a message about the whole workspace/PR takes the message area from an
-    /// info message, such as "Message sent", but not from an error.
+    /// info message, such as "Message sent", but not from an error. Only the top screen's news
+    /// counts, as the message area shows only its agent's status: a screen below has not seen
+    /// the messages sent from the top screen, so their being written would look like news.
     fn reread_review_threads(&mut self) -> Res<Option<Rc<crate::pr::OpenThreads>>> {
         let mut to_ask = None;
         let mut agent_news = false;
-        for screen in &self.state.screens {
+        let top = self.state.screens.len().saturating_sub(1);
+        for (i, screen) in self.state.screens.iter().enumerate() {
             if let Some(threads) = &screen.threads {
                 let activity = threads.whole_activity();
                 if threads.backend.as_workspace().is_some() {
@@ -635,7 +638,7 @@ impl App {
                             .to_owned(),
                     ));
                 }
-                agent_news |= threads.whole_activity() != activity;
+                agent_news |= i == top && threads.whole_activity() != activity;
             }
         }
         if agent_news {
