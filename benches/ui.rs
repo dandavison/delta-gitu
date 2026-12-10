@@ -2,11 +2,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
+use delta_tui::app::App;
+use delta_tui::cli::{Args, Commands};
+use delta_tui::config;
+use delta_tui::term::{TermBackend, TestBuffer};
 use git2::Repository;
-use gitu::app::App;
-use gitu::cli::{Args, Commands};
-use gitu::config;
-use gitu::term::{TermBackend, TestBuffer};
 
 const REFERENCE: &str = "f4de01c0a12794d7b42a77b2138aa64119b90ea5";
 

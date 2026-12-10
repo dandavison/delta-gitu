@@ -88,7 +88,7 @@ impl TestContext {
         self.init_app_at_path(self.dir.to_path_buf())
     }
 
-    /// Resolve `self.config` through [`Config::resolved`], matching the real `gitu::run` startup
+    /// Resolve `self.config` through [`Config::resolved`], matching the real `delta_tui::run` startup
     /// path. Call after configuring host-supplied `diff_renderer` fields to verify they survive
     /// config resolution.
     pub fn resolve_config(&mut self) {

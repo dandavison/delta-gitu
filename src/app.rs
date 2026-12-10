@@ -291,7 +291,7 @@ impl App {
                 vec![rebase_todo_screen(&config, &repo, params.clone(), todo)?]
             }
             Some(cli::Commands::Threads { .. } | cli::Commands::Review { .. }) => {
-                unreachable!("gitu::run runs threads/pr commands without the TUI")
+                unreachable!("delta_tui::run runs threads/pr commands without the TUI")
             }
             None => vec![screen::status::create(
                 Arc::clone(&config),

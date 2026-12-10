@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use gitu::{
+use delta_tui::{
     cli::Commands,
     config,
     term::{TermBackend, TestBuffer},
@@ -14,7 +14,7 @@ fn show(c: &mut Criterion) {
             events: vec![],
         };
 
-        let args = gitu::cli::Args {
+        let args = delta_tui::cli::Args {
             command: Some(Commands::Show {
                 reference: "f4de01c0a12794d7b42a77b2138aa64119b90ea5".into(),
             }),
@@ -25,7 +25,7 @@ fn show(c: &mut Criterion) {
         let config = Arc::new(config::init_config(args.config.clone()).unwrap());
 
         b.iter(|| {
-            gitu::run(config.clone(), &args, &mut terminal).unwrap();
+            delta_tui::run(config.clone(), &args, &mut terminal).unwrap();
         })
     });
 }

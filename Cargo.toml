@@ -1,15 +1,12 @@
 [package]
-name = "delta-gitu"
-description = "An experimental fork of gitu (a git client inspired by Magit), published as a library for delta to embed"
+name = "delta-tui"
+description = "The TUI that delta runs as `delta tui`: a git interface and code review tool, originally a fork of gitu"
 version = "0.1.35"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/dandavison/gitu"
+repository = "https://github.com/dandavison/delta-tui"
 
-[lib]
-name = "gitu"
-
-# This crate exists for delta to embed as `delta --gitu`, so it has no binary.
+# This crate exists for delta to embed as `delta tui`, so it has no binary.
 
 [[bench]]
 name = "show"

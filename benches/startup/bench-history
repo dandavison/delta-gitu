@@ -134,7 +134,18 @@ def build(sha: str, delta: Path) -> list[str] | str:
 
 def build_delta(delta: Path) -> list[str] | str:
     """`delta --gitu` built from the delta checkout against the worktree's commit."""
-    patch = f'patch.crates-io.delta-gitu.path="{WORKTREE}"'
+    # The crate was renamed from delta-gitu to delta-tui. cargo ignores a patch of
+    # a crate delta does not depend on, with only a warning, so a commit whose
+    # name differs from delta's dependency is recorded as a build error.
+    m = re.search(
+        r'^name = "([^"]+)"', (WORKTREE / "Cargo.toml").read_text(), re.MULTILINE
+    )
+    if m is None:
+        return f"no package name in {WORKTREE / 'Cargo.toml'}"
+    name = m.group(1)
+    if not re.search(rf"^{name} = ", (delta / "Cargo.toml").read_text(), re.MULTILINE):
+        return f"{delta} does not depend on {name}"
+    patch = f'patch.crates-io.{name}.path="{WORKTREE}"'
     p = subprocess.run(
         ["cargo", "build", "--release", "--config", patch],
         check=False,

@@ -23,7 +23,7 @@ jobs:
       run: |
         name=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].name')
         version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
-        status=$(curl -s -o /dev/null -w '%{http_code}' -A 'delta-gitu publish workflow (github.com/dandavison/delta-gitu)' \
+        status=$(curl -s -o /dev/null -w '%{http_code}' -A 'delta-tui publish workflow (github.com/dandavison/delta-tui)' \
           "https://crates.io/api/v1/crates/$name/$version")
         case $status in
           404) echo "$name $version is not on crates.io." ;;
