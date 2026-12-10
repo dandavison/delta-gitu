@@ -3,14 +3,34 @@ use super::*;
 /// A fake in-process markdown renderer that emits OSC 1717 records for a heading + underline, a
 /// blank separator, and body lines.
 pub(super) fn fake_markdown_renderer() -> crate::config::MarkdownRenderer {
-    crate::config::MarkdownRenderer::new(|_dir, _features, input, _width, file| {
+    crate::config::MarkdownRenderer::new(|_dir, _features, input, _width, file, _subject| {
         Ok(fake_render(input, file))
     })
 }
 
+/// What a markdown renderer was asked to draw, and the features it was given, on each call.
+pub(super) type MarkdownCalls =
+    std::sync::Arc<std::sync::Mutex<Vec<(crate::config::MarkdownSubject, Option<String>)>>>;
+
+/// A [`fake_markdown_renderer`] that records each call in the returned [`MarkdownCalls`].
+pub(super) fn recording_markdown_renderer() -> (crate::config::MarkdownRenderer, MarkdownCalls) {
+    let calls = MarkdownCalls::default();
+    let recorded = std::sync::Arc::clone(&calls);
+    let renderer = crate::config::MarkdownRenderer::new(
+        move |_dir, features, input, _width, file, subject| {
+            recorded
+                .lock()
+                .unwrap()
+                .push((subject, features.map(str::to_owned)));
+            Ok(fake_render(input, file))
+        },
+    );
+    (renderer, calls)
+}
+
 /// A markdown renderer that always fails with `message`.
 pub(super) fn failing_markdown_renderer(message: &'static str) -> crate::config::MarkdownRenderer {
-    crate::config::MarkdownRenderer::new(move |_dir, _features, _input, _width, _file| {
+    crate::config::MarkdownRenderer::new(move |_dir, _features, _input, _width, _file, _subject| {
         Err(message.to_owned())
     })
 }
@@ -59,6 +79,27 @@ fn new_markdown_file_in_git_show_renders_when_toggled() {
     assert!(after.contains("# Notes"), "{after}");
     assert!(after.contains("@@"), "{after}");
     assert!(!after.contains("═════"), "{after}");
+}
+
+/// A newly added markdown file in a diff is drawn by a markdown renderer told that it draws an
+/// added file, with the features turned on in the session.
+#[test]
+fn new_markdown_file_is_rendered_as_an_added_file_with_the_sessions_features() {
+    use crate::config::MarkdownSubject;
+    let mut ctx = setup_clone!();
+    commit(&ctx.dir, "notes.md", "# Notes\n\nhello world\n");
+    let (renderer, calls) = recording_markdown_renderer();
+    ctx.config().general.markdown_renderer = renderer;
+    let mut app = ctx.init_app_as_pager_of(&["git", "show", "--format=%s"]);
+
+    ctx.update(&mut app, keys("#"));
+    assert_eq!(
+        calls.lock().unwrap().last(),
+        Some(&(
+            MarkdownSubject::AddedFile,
+            Some("+render-markdown".to_owned())
+        ))
+    );
 }
 
 /// Enabling the `render-markdown` feature in git config renders newly added markdown files in `git diff`

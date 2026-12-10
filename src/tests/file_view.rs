@@ -381,6 +381,46 @@ fn markdown_file_is_drawn_by_delta_by_default() {
     assert!(!screen.contains("renderer"), "{screen}");
 }
 
+/// The markdown renderer is told whether it draws a file or a comment, and is given the features
+/// turned on in the session, so that it can draw line numbers on a file when `line-numbers` is on.
+#[test]
+fn markdown_renderer_is_told_what_it_draws_and_the_sessions_features() {
+    use crate::config::MarkdownSubject;
+    let mut ctx = setup_clone!();
+    setup_notes(&mut ctx);
+    let (renderer, calls) = super::markdown::recording_markdown_renderer();
+    ctx.config().general.markdown_renderer = renderer;
+    let diff_renderer = &mut ctx.config().general.diff_renderer;
+    diff_renderer.features = vec!["line-numbers".into()];
+    diff_renderer
+        .feature_keys
+        .insert("line-numbers".into(), 'L'.into());
+    let mut app = init_app(&mut ctx);
+
+    ctx.update(&mut app, keys(".notes<enter>"));
+    assert_eq!(
+        calls.lock().unwrap().last(),
+        Some(&(MarkdownSubject::File, None))
+    );
+
+    ctx.update(&mut app, keys("L"));
+    assert_eq!(
+        calls.lock().unwrap().last(),
+        Some(&(MarkdownSubject::File, Some("+line-numbers".to_owned())))
+    );
+
+    ctx.update(&mut app, keys("/hello<enter>i**bold**<ctrl+s>"));
+    assert!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(subject, _)| *subject == MarkdownSubject::Comment),
+        "{:?}",
+        calls.lock().unwrap()
+    );
+}
+
 /// Non-markdown files in the file view still use `diff_renderer`, not `markdown_renderer`.
 #[test]
 fn non_markdown_file_ignores_markdown_renderer() {

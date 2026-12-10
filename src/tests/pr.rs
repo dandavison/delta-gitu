@@ -3932,11 +3932,12 @@ fn markdown_rendering_of_pr_body_and_comments_is_cached_across_redecorates() {
     )];
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = Arc::clone(&calls);
-    ctx.config().general.markdown_renderer =
-        crate::config::MarkdownRenderer::new(move |_dir, _features, input, _width, file| {
+    ctx.config().general.markdown_renderer = crate::config::MarkdownRenderer::new(
+        move |_dir, _features, input, _width, file, _subject| {
             counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(super::markdown::fake_render(input, file))
-        });
+        },
+    );
     let mut app = init_app(&mut ctx, &github);
 
     ctx.update(&mut app, keys("RR"));
@@ -3968,15 +3969,16 @@ fn refresh_renders_pr_body_and_comment_markdown_again() {
     )];
     let dark = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mode = Arc::clone(&dark);
-    ctx.config().general.markdown_renderer =
-        crate::config::MarkdownRenderer::new(move |_dir, _features, input, _width, file| {
+    ctx.config().general.markdown_renderer = crate::config::MarkdownRenderer::new(
+        move |_dir, _features, input, _width, file, _subject| {
             let underline = if mode.load(std::sync::atomic::Ordering::SeqCst) {
                 "dark═"
             } else {
                 "light"
             };
             Ok(super::markdown::fake_render(input, file).replace("═════", underline))
-        });
+        },
+    );
     let mut app = init_app(&mut ctx, &github);
 
     ctx.update(&mut app, keys("RR"));
