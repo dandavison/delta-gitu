@@ -1764,11 +1764,15 @@ fn an_agents_updates_take_the_message_area_as_they_arrive() {
     setup_notes(&mut ctx);
     ctx.config().general.refresh_on_file_change.enabled = true;
     let mut app = init_app(&mut ctx);
-    ctx.update(&mut app, keys(".notes<enter>@say hello<enter>"));
-    let screen = ctx.redact_buffer();
-    assert!(screen.contains("Message sent"), "{screen}");
     // The watcher starts on a thread of its own.
     std::thread::sleep(std::time::Duration::from_millis(500));
+    ctx.update(&mut app, keys(".notes<enter>@say hello<enter>"));
+    // Writing the message to the store is not news from the agent, so "Message sent" stays once
+    // the watcher has seen that write.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    app.update(&mut ctx.term, None).unwrap();
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("Message sent"), "{screen}");
 
     let wait_for = |ctx: &mut TestContext, app: &mut crate::app::App, text: &str| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
