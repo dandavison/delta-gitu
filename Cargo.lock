@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "delta-tui"
-version = "0.1.35"
+version = "0.1.36"
 dependencies = [
  "anstyle-parse",
  "arboard",
