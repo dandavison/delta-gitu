@@ -48,7 +48,14 @@ impl MarkdownContext<'_> {
             } else {
                 std::borrow::Cow::Owned(format!("{text}\n"))
             };
-            match crate::diff_renderer::render_markdown(renderer, &input, width, file_name) {
+            match crate::diff_renderer::render_markdown(
+                renderer,
+                &input,
+                width,
+                file_name,
+                crate::config::MarkdownSubject::Comment,
+                &[],
+            ) {
                 Ok(Some(rendered)) => Ok(crate::diff_renderer::parse_ansi_lines(&rendered).lines),
                 Ok(None) => Ok(vec![]),
                 Err(err) => Err(err),

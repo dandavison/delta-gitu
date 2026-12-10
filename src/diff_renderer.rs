@@ -465,15 +465,19 @@ pub(crate) fn check_markdown(renderer: &crate::config::MarkdownRenderer) -> Resu
     }
 }
 
-/// Render raw markdown `input` for `file_path` at `width` columns using the host's in-process
-/// markdown renderer, if one is set.
+/// Render raw markdown `input`, `subject`, for `file_path` at `width` columns using the host's
+/// in-process markdown renderer, if one is set, with `session_features` in force.
 pub(crate) fn render_markdown(
     renderer: &crate::config::MarkdownRenderer,
     input: &str,
     width: usize,
     file_path: &str,
+    subject: crate::config::MarkdownSubject,
+    session_features: &[String],
 ) -> Result<Option<String>, String> {
-    renderer.render(input, width, file_path).transpose()
+    renderer
+        .render(input, width, file_path, subject, session_features)
+        .transpose()
 }
 
 /// The width and the features in force, as delta takes them from its

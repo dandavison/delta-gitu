@@ -488,11 +488,13 @@ impl Source {
                 let patch = whole_file_patch(display_path, &raw);
                 if crate::diff_renderer::is_markdown_path(display_path)
                     && !params.features.iter().any(|f| f == "-render-markdown")
-                    && let Some(rendered) =
-                        config
-                            .general
-                            .markdown_renderer
-                            .render(&raw, params.width(), display_path)
+                    && let Some(rendered) = config.general.markdown_renderer.render(
+                        &raw,
+                        params.width(),
+                        display_path,
+                        crate::config::MarkdownSubject::File,
+                        &params.features,
+                    )
                 {
                     if config.general.inline_images == crate::config::InlineImages::Sixel
                         && let Shape::Diff { images_in, .. } = &mut shape

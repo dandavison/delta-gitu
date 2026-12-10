@@ -227,6 +227,8 @@ fn render_added_markdown_files(
             &raw,
             params.width(),
             &path,
+            crate::config::MarkdownSubject::AddedFile,
+            &params.features,
         ) {
             Ok(Some(rendered)) => {
                 let mut parsed = crate::diff_renderer::parse_ansi_lines(&rendered);

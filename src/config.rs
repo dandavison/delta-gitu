@@ -232,14 +232,27 @@ pub struct DifftasticConfig {
     pub command: Vec<String>,
 }
 
-type MarkdownRenderFn =
-    dyn Fn(Option<&Path>, Option<&str>, &str, usize, &str) -> Result<String, String> + Send + Sync;
+type MarkdownRenderFn = dyn Fn(Option<&Path>, Option<&str>, &str, usize, &str, MarkdownSubject) -> Result<String, String>
+    + Send
+    + Sync;
+
+/// What a markdown renderer draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkdownSubject {
+    /// A file shown whole in the file view.
+    File,
+    /// A file added in a diff.
+    AddedFile,
+    /// A comment, or a PR's description.
+    Comment,
+}
 
 /// In-process markdown renderer supplied by the host (for example `delta` embedding
 /// `pulldown-cmark-mdcat`). Receives the repository directory and the features in force, as
-/// `DELTA_FEATURES` gives them, that the config was resolved with (both `None` for a config that
-/// was not resolved), then `(raw_markdown, width, file_path)`, and returns ANSI output carrying
-/// OSC 1717 records. It is called on each render, so that its output follows a change to the
+/// `DELTA_FEATURES` gives them (both `None` for a config that was not resolved), then
+/// `(raw_markdown, width, file_path, subject)`, and returns ANSI output carrying OSC 1717
+/// records. The features in force are those turned on or off in the session, if any, else those
+/// the config was resolved with. It is called on each render, so that its output follows a change to the
 /// user's config, such as delta switching between light and dark.
 #[derive(Clone, Default)]
 pub struct MarkdownRenderer {
@@ -250,7 +263,14 @@ pub struct MarkdownRenderer {
 
 impl MarkdownRenderer {
     pub fn new(
-        f: impl Fn(Option<&Path>, Option<&str>, &str, usize, &str) -> Result<String, String>
+        f: impl Fn(
+            Option<&Path>,
+            Option<&str>,
+            &str,
+            usize,
+            &str,
+            MarkdownSubject,
+        ) -> Result<String, String>
         + Send
         + Sync
         + 'static,
@@ -280,19 +300,25 @@ impl MarkdownRenderer {
         self.features.as_deref()
     }
 
+    /// Render `input`, `subject`, for `file_path` at `width` columns, with `session_features`,
+    /// the features turned on or off in the session, in force.
     pub fn render(
         &self,
         input: &str,
         width: usize,
         file_path: &str,
+        subject: MarkdownSubject,
+        session_features: &[String],
     ) -> Option<Result<String, String>> {
+        let features = crate::diff_renderer::feature_overlay(session_features);
         self.render.as_ref().map(|f| {
             f(
                 self.dir.as_deref(),
-                self.features.as_deref(),
+                features.as_deref().or(self.features.as_deref()),
                 input,
                 width,
                 file_path,
+                subject,
             )
         })
     }
