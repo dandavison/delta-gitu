@@ -1765,7 +1765,8 @@ fn an_agents_updates_take_the_message_area_as_they_arrive() {
     ctx.config().general.refresh_on_file_change.enabled = true;
     let mut app = init_app(&mut ctx);
     ctx.update(&mut app, keys(".notes<enter>@say hello<enter>"));
-    assert!(ctx.redact_buffer().contains("Message sent"));
+    let screen = ctx.redact_buffer();
+    assert!(screen.contains("Message sent"), "{screen}");
     // The watcher starts on a thread of its own.
     std::thread::sleep(std::time::Duration::from_millis(500));
 
