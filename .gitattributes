@@ -5,3 +5,6 @@ src/tests/fixtures/** -text
 # The agents' skill is printed as delta has it, and is markdown with YAML front
 # matter, which must keep LF line endings on Windows too.
 src/pr/agent_instructions.md text eol=lf
+
+# A database stores its tables' SQL as the migrations have it, which must be the same on Windows.
+src/threads/migrations/** text eol=lf
