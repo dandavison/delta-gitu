@@ -831,13 +831,18 @@ mod tests {
     }
 
     /// Each released schema version has a fixture, a database at that version with rows in
-    /// every table, which every later delta must migrate and read.
+    /// every table, which every later delta must migrate and read, and a query that selects what
+    /// users wrote in it, which every later delta must read unchanged.
     #[test]
     fn every_schema_version_has_a_fixture() {
         for version in 1..=MIGRATIONS.len() {
-            let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join(format!("src/tests/fixtures/schema/v{version}.sql"));
-            assert!(fixture.exists(), "no fixture {}", fixture.display());
+            for fixture in [
+                format!("src/tests/fixtures/schema/v{version}.sql"),
+                format!("src/tests/fixtures/user-data/v{version}.sql"),
+            ] {
+                let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture);
+                assert!(fixture.exists(), "no fixture {}", fixture.display());
+            }
         }
     }
 

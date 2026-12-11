@@ -257,6 +257,104 @@ fn schema_fixtures() -> Vec<(usize, PathBuf)> {
     fixtures
 }
 
+/// What users wrote in the fixture database at `path`, at schema version `version`, as the query
+/// for that version, `src/tests/fixtures/user-data/v<version>.sql`, selects it: a JSON object for
+/// each thread, comment, message, walkthrough and walkthrough step. Each query is written for its
+/// version's schema and never changes, so that what users wrote is checked against what delta reads
+/// after migrating, without a copy of the data.
+fn user_data_in_fixture(path: &Path, version: usize) -> Vec<serde_json::Value> {
+    let query = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("src/tests/fixtures/user-data/v{version}.sql"));
+    let query =
+        std::fs::read_to_string(&query).unwrap_or_else(|e| panic!("{}: {e}", query.display()));
+    let db = rusqlite::Connection::open(path).unwrap();
+    let mut statement = db.prepare(&query).unwrap();
+    let rows: Vec<String> = statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let written: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|row| normalize_times(serde_json::from_str(row).unwrap()))
+        .collect();
+    assert!(!written.is_empty(), "v{version}: the query selects nothing");
+    written
+}
+
+/// What delta reads of what users wrote, from `recorded` as `database_json` gives it, as the
+/// objects [`user_data_in_fixture`] selects.
+fn user_data_read(recorded: &serde_json::Value) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let mut read = vec![];
+    for target in recorded.as_array().unwrap() {
+        let stored = if target["review"].is_null() {
+            target
+        } else {
+            &target["review"]
+        };
+        for thread in stored["threads"].as_array().unwrap() {
+            read.push(json!({
+                "thread": thread["id"],
+                "kind": target["kind"],
+                "head": target["head"],
+                "base": target["base"],
+                "worktree": target["worktree"],
+                "dir": target["dir"],
+                "subject": thread["subject"],
+                "path": thread["anchor"]["path"],
+                "side": thread["anchor"]["side"],
+                "line": thread["anchor"]["line"],
+            }));
+            for comment in thread["comments"].as_array().unwrap() {
+                read.push(json!({
+                    "comment": comment["id"],
+                    "thread": thread["id"],
+                    "author": comment["author"],
+                    "agent": comment["agent"],
+                    "body": comment["body"],
+                    "created_at": comment["created_at"],
+                }));
+            }
+        }
+        for message in stored["messages"].as_array().unwrap() {
+            read.push(json!({
+                "message": message["id"],
+                "thread": message["thread"],
+                "body": message["body"],
+                "created_at": message["created_at"],
+            }));
+        }
+        for walkthrough in stored["walkthroughs"].as_array().into_iter().flatten() {
+            read.push(json!({
+                "walkthrough": walkthrough["id"],
+                "summary": walkthrough["summary"],
+                "agent": walkthrough["agent"],
+            }));
+            for (step, s) in walkthrough["steps"].as_array().unwrap().iter().enumerate() {
+                read.push(json!({
+                    "walkthrough": walkthrough["id"],
+                    "step": step,
+                    "title": s["title"],
+                    "comment": s["comment"],
+                }));
+            }
+        }
+    }
+    read.into_iter().map(normalize_times).collect()
+}
+
+/// `value` with its `created_at`, if it has one, as RFC 3339, however it was written.
+fn normalize_times(mut value: serde_json::Value) -> serde_json::Value {
+    if let Some(time) = value["created_at"].as_str() {
+        let time = chrono::DateTime::parse_from_rfc3339(time)
+            .or_else(|_| chrono::DateTime::parse_from_str(time, "%F %T%.f%:z"))
+            .unwrap_or_else(|e| panic!("{time}: {e}"));
+        value["created_at"] = time.to_rfc3339().into();
+    }
+    value
+}
+
 /// A database at each released schema version is migrated to the schema a new database has, and
 /// everything recorded in it is read, by the code that reads it and by `delta tui threads show`.
 #[test]
@@ -277,8 +375,16 @@ fn a_database_at_each_released_schema_version_is_migrated_and_read() {
             .unwrap()
             .execute_batch(&std::fs::read_to_string(&fixture).unwrap())
             .unwrap();
+        let written = user_data_in_fixture(&database, version);
 
         let recorded = crate::pr::local::database_json(&database);
+
+        let read = user_data_read(&recorded);
+        let lost: Vec<_> = written.iter().filter(|w| !read.contains(w)).collect();
+        assert!(
+            lost.is_empty(),
+            "v{version}: not read after migrating: {lost:#?}"
+        );
 
         assert_eq!(schema(&database), schema(&new), "v{version}");
         let db = rusqlite::Connection::open(&database).unwrap();
