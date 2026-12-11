@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "head": "feature",
+  "base": "main",
+  "viewed": {},
+  "reviews": [
+    {
+      "id": "b3255088b770",
+      "author": "CI",
+      "state": "draft",
+      "mine": false,
+      "head": "2030bf1ff9b545fcfb7e7d1baac705de0fb84967",
+      "body": "",
+      "created_at": "2026-12-10T21:26:50.224989-05:00"
+    }
+  ],
+  "threads": [
+    {
+      "id": "feebfe505a68",
+      "anchor": {
+        "path": "lines.txt",
+        "side": "new",
+        "line": 2,
+        "commit": "2030bf1ff9b545fcfb7e7d1baac705de0fb84967",
+        "text": [
+          "new"
+        ],
+        "before": [
+          "keep"
+        ],
+        "after": [
+          "keep"
+        ]
+      },
+      "subject": "line",
+      "resolved": false,
+      "comments": [
+        {
+          "id": "511172142d68",
+          "review": "b3255088b770",
+          "author": "CI",
+          "body": "A draft comment from the JSON days.",
+          "created_at": "2026-12-10T21:26:50.224989-05:00"
+        },
+        {
+          "id": "20f8e95ecbf8",
+          "review": null,
+          "author": "CI",
+          "agent": "bot",
+          "body": "An agent's reply from the JSON days.",
+          "created_at": "2026-12-10T21:26:50.227712-05:00"
+        }
+      ]
+    }
+  ]
+}

@@ -307,3 +307,78 @@ fn a_database_at_each_released_schema_version_is_migrated_and_read() {
         );
     }
 }
+
+/// A JSON file as delta stored threads in before it used SQLite.
+fn old_json(name: &str) -> String {
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/tests/fixtures/json")
+            .join(name),
+    )
+    .unwrap()
+}
+
+/// Where delta stored the workspace threads of `root` before it used SQLite: in the data
+/// directory, named by the root's directory name and a hash of its path.
+fn old_workspace_json_path(root: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let root = root.canonicalize().unwrap();
+    let hash = Sha256::digest(root.to_string_lossy().as_bytes());
+    let hex: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let name: String = root
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    PathBuf::from(std::env::var_os("DELTA_THREADS_DIR").unwrap()).join(format!("{name}-{hex}.json"))
+}
+
+#[test]
+fn a_review_in_an_old_json_file_is_taken_into_a_new_database() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    let json = ctx.dir.join(".git/delta/review/feature...main.json");
+    std::fs::create_dir_all(json.parent().unwrap()).unwrap();
+    std::fs::write(&json, old_json("review.json")).unwrap();
+
+    let shown = review_cli(&ctx.dir, &["show"]);
+
+    assert!(
+        shown.contains("A draft comment from the JSON days."),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("An agent's reply from the JSON days."),
+        "{shown}"
+    );
+    assert!(repository_database(&ctx.dir).exists());
+    assert!(json.exists(), "the JSON file is left as it was");
+}
+
+#[test]
+fn workspace_threads_in_an_old_json_file_are_taken_into_a_new_database() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    let mut stored: serde_json::Value = serde_json::from_str(&old_json("workspace.json")).unwrap();
+    stored["root"] = ctx.dir.canonicalize().unwrap().to_str().unwrap().into();
+    let json = old_workspace_json_path(&ctx.dir);
+    std::fs::create_dir_all(json.parent().unwrap()).unwrap();
+    std::fs::write(&json, stored.to_string()).unwrap();
+
+    let shown = review_cli(&ctx.dir, &["show", "--workspace"]);
+
+    assert!(
+        shown.contains("A workspace comment from the JSON days."),
+        "{shown}"
+    );
+    assert!(json.exists(), "the JSON file is left as it was");
+}
