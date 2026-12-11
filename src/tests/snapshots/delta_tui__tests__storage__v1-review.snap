@@ -1,0 +1,95 @@
+---
+source: src/tests/storage.rs
+expression: "review_cli(&ctx.dir, &[\"show\", \"--head\", \"feature\", \"--base\", \"main\"])"
+---
+# Review of feature into main
+
+## Review
+
+Thread id: f173252525de
+
+**CI** (local-only, 2026-12-10 20:36)
+
+On the whole review.
+
+## PR description:1
+
+Thread id: c0ffee000002
+
+````
+> The PR description.
+````
+
+**CI** (local-only, 2026-12-10 11:00)
+
+On the description.
+
+## Walkthrough
+
+Thread id: c0ffee000004
+
+**CI** (local-only, 2026-12-10 11:30)
+
+On the walkthrough.
+
+## added.txt (file)
+
+Thread id: 6c4d376c4f72
+
+**CI** (draft, 2026-12-10 20:36)
+
+On a whole file.
+
+## lines.txt:2
+
+Thread id: c00342ce6fb1
+
+````
+  keep
+> new
+  keep
+````
+
+**CI** (draft, 2026-12-10 20:36)
+
+A draft comment on a line.
+
+**bot** (local-only, 2026-12-10 20:36)
+
+An agent's local-only reply.
+
+**bot** (local-only, unfinished, 2026-12-10 20:36)
+
+An agent's progress.
+
+## lines.txt:2 (old side)
+
+Thread id: 8903629762c4
+
+````
+  keep
+> old
+  keep
+````
+
+**CI** (draft, 2026-12-10 20:36)
+
+On an old line.
+
+## lines.txt:1-3
+
+Thread id: PRRC_kwDOAAAC, resolved
+
+````
+> keep
+> new
+> keep
+````
+
+**colleague** (2026-12-10 09:00)
+
+Why three lines?
+
+**CI** (draft, 2026-12-10 10:00)
+
+A draft reply that a sync began posting.

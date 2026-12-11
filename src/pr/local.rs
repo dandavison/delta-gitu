@@ -1,6 +1,6 @@
 //! Local PRs: a branch reviewed against a base branch, linked to the branch's PR on GitHub if it
-//! has one. What the review records is kept in a file in the repository's shared git directory,
-//! so that every worktree of the repository sees it (see [`Store`]).
+//! has one. What the review records is kept in the repository's database, in its shared git
+//! directory, so that every worktree of the repository sees it (see [`Store`]).
 
 use super::{
     ADDED_TO_DRAFT as ADDED, Comment, PendingReview, Place, PrBackend, Side, Subject, Thread,
@@ -14,20 +14,21 @@ use super::{
     standing::{Divergence, OutOfStep, Shortfall, Theirs},
     walkthrough::{self, Manifest, Walkthrough},
 };
+use crate::threads::db::{self, Db, Target};
 use crate::threads::{
     store::{
-        ADDED_LOCAL, Anchor, HAS_REPLIES, ImportPayload, Lock, MarkdownThread, QUOTE_CONTEXT,
-        Quote, SendMessageContext, StartedMessage, StoredComment, StoredMessage, StoredThread,
-        VERSION, build_anchor, finish_pr_messages, locate, merge_imported,
-        message_matches_listener, message_recipients, new_id, prepare_import, replace_unfinished,
-        set_pr_progress, spawn_send_message_command_in, threads_markdown, undeliver_messages,
-        working_messages, write_json_locked,
+        ADDED_LOCAL, Anchor, HAS_REPLIES, ImportPayload, MarkdownThread, QUOTE_CONTEXT, Quote,
+        SendMessageContext, StartedMessage, StoredComment, StoredMessage, StoredThread,
+        build_anchor, finish_pr_messages, locate, merge_imported, message_matches_listener,
+        message_recipients, new_id, prepare_import, replace_unfinished, set_pr_progress,
+        spawn_send_message_command_in, threads_markdown, undeliver_messages, working_messages,
     },
     workspace::{WorkspaceMessage, WorkspaceThreads},
 };
 use crate::{Res, error::Error};
 use git2::{Oid, Repository};
 use regex::Regex;
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
@@ -2476,13 +2477,6 @@ fn is_local(drafts: &HashSet<String>, comment: &StoredComment) -> bool {
         .is_none_or(|review| drafts.contains(review))
 }
 
-/// The base of `head`'s GitHub PR, or else the default branch of the repository gh would open a
-/// PR against.
-/// A branch name as part of a file name: `%` and `/` escaped.
-fn escape_branch(branch: &str) -> String {
-    branch.replace('%', "%25").replace('/', "%2F")
-}
-
 /// What GitHub says of a branch's PR, as [`ask`] gives it.
 pub(crate) struct Answer {
     /// GitHub's PR for the branch, if it has one, with what was fetched from it, for
@@ -3601,13 +3595,11 @@ pub(crate) enum ListenedMessage {
 }
 
 impl ListenTarget {
-    fn store_dir(&self) -> &Path {
+    /// The database the target's messages are in.
+    fn database(&self) -> &Path {
         match self {
-            ListenTarget::Workspace(ws) => ws
-                .store_path()
-                .parent()
-                .expect("workspace store is in a directory"),
-            ListenTarget::Pr(pr) => pr.store.path.parent().expect("PR store is in a directory"),
+            ListenTarget::Workspace(ws) => ws.store_path(),
+            ListenTarget::Pr(pr) => &pr.store.path,
         }
     }
 
@@ -3661,14 +3653,15 @@ impl ListenTarget {
 }
 
 /// Wait for undelivered messages matching `agent` in any of `targets`, watching each target's
-/// store directory.
+/// database for commits.
 pub(crate) fn wait_for_messages(
     targets: &[ListenTarget],
     agent: Option<&str>,
 ) -> Res<Vec<(usize, ListenedMessage)>> {
-    let mut dirs: Vec<PathBuf> = vec![];
+    let mut databases: Vec<db::Changes> = vec![];
     for target in targets {
-        let dir = target.store_dir();
+        let path = target.database();
+        let dir = path.parent().expect("a database is in a directory");
         fs::create_dir_all(dir).map_err(|e| {
             Error::LocalPr(format!(
                 "Couldn't watch {} for messages: {e}",
@@ -3677,14 +3670,17 @@ pub(crate) fn wait_for_messages(
         })?;
         // FSEvents gives the real paths of what changed, which a path through a symlink, such as
         // macOS's /var, is not.
-        let canonical = dir.canonicalize().map_err(|e| {
-            Error::LocalPr(format!(
-                "Couldn't watch {} for messages: {e}",
-                dir.display()
-            ))
-        })?;
-        if !dirs.contains(&canonical) {
-            dirs.push(canonical);
+        let canonical = dir
+            .canonicalize()
+            .map_err(|e| {
+                Error::LocalPr(format!(
+                    "Couldn't watch {} for messages: {e}",
+                    dir.display()
+                ))
+            })?
+            .join(path.file_name().expect("a database has a file name"));
+        if !databases.iter().any(|d| d.path() == canonical) {
+            databases.push(db::Changes::new(canonical));
         }
     }
     let watch_error =
@@ -3693,10 +3689,16 @@ pub(crate) fn wait_for_messages(
     let (sender, events) = std::sync::mpsc::channel();
     let mut watcher = notify::recommended_watcher(sender).map_err(watch_error)?;
     // Before looking, so that a message sent after looking wakes it.
-    for dir in &dirs {
+    for database in &mut databases {
+        let dir = database
+            .path()
+            .parent()
+            .expect("a database is in a directory");
         watcher
             .watch(dir, notify::RecursiveMode::NonRecursive)
             .map_err(watch_error)?;
+        // Opens the database, if there is one, which is kept open while waiting.
+        database.changed()?;
     }
     loop {
         let mut messages = vec![];
@@ -3706,13 +3708,25 @@ pub(crate) fn wait_for_messages(
         if !messages.is_empty() {
             return Ok(messages);
         }
-        match events.recv() {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => return Err(watch_error(e)),
-            Err(_) => {
-                return Err(Error::LocalPr(
-                    "Couldn't watch for messages: the watcher stopped".to_owned(),
-                ));
+        // Until another delta commits to one of the databases.
+        loop {
+            let event = match events.recv() {
+                Ok(Ok(event)) => event,
+                Ok(Err(e)) => return Err(watch_error(e)),
+                Err(_) => {
+                    return Err(Error::LocalPr(
+                        "Couldn't watch for messages: the watcher stopped".to_owned(),
+                    ));
+                }
+            };
+            let mut changed = false;
+            for database in &mut databases {
+                if event.paths.iter().any(|p| database.is_database_file(p)) {
+                    changed |= database.changed()?;
+                }
+            }
+            if changed {
+                break;
             }
         }
     }
@@ -3791,10 +3805,9 @@ pub(crate) struct Message {
     pub version: Version,
 }
 
-/// What is recorded about a local PR, as JSON.
+/// What is recorded about a local PR.
 #[derive(Serialize, Deserialize)]
 struct PrFile {
-    version: u32,
     head: String,
     base: String,
     /// Each reviewer's ticked files: by path, what the file was at the PR's head when ticked, as
@@ -3968,10 +3981,8 @@ impl ReviewState {
     }
 }
 
-/// The file a local PR is recorded in: `delta/review/<head>...<base>.json` in the repository's
-/// shared git directory (`git rev-parse --git-common-dir`), which all its worktrees use. Each
-/// change is made while holding a lock file beside it, and is written to a temporary file that
-/// then replaces it, so that delta tuis in several worktrees can write to it at once.
+/// Where a local PR is recorded: the repository's database (see [`db`]), in its shared git
+/// directory (`git rev-parse --git-common-dir`), which all its worktrees use.
 struct Store {
     path: PathBuf,
     head: String,
@@ -3982,114 +3993,102 @@ struct Store {
 
 impl Store {
     fn new(common_dir: &Path, head: &str, base: &str, reviewer: &str) -> Self {
-        // `...` is not in any branch name, and `%` and `/` are escaped so that the name is one
-        // file name, from which the branch names can be read back.
         Self {
-            path: Self::dir(common_dir).join(Self::file_name(head, base)),
+            path: db::repository_path(common_dir),
             head: head.to_owned(),
             base: base.to_owned(),
             reviewer: reviewer.to_owned(),
         }
     }
 
-    fn file_name(head: &str, base: &str) -> String {
-        format!("{}...{}.json", escape_branch(head), escape_branch(base))
+    fn target(&self) -> Target<'_> {
+        Target::Review {
+            head: &self.head,
+            base: &self.base,
+        }
     }
 
-    fn dir(common_dir: &Path) -> PathBuf {
-        common_dir.join("delta").join("review")
+    fn empty(&self) -> PrFile {
+        PrFile {
+            head: self.head.clone(),
+            base: self.base.clone(),
+            viewed: BTreeMap::new(),
+            reviews: vec![],
+            threads: vec![],
+            github_pr: None,
+            github_viewed: None,
+            messages: vec![],
+            walkthroughs: vec![],
+            walkthrough_viewed: BTreeMap::new(),
+        }
     }
 
     /// The bases of the local PRs of the branch `head` recorded in `common_dir`, sorted.
     fn bases(common_dir: &Path, head: &str) -> Res<Vec<String>> {
-        let dir = Self::dir(common_dir);
-        let error = |e: io::Error| {
-            Error::LocalPr(format!(
-                "Couldn't list the local PRs in {}: {e}",
-                dir.display()
-            ))
+        let Some(mut db) = Db::open_existing(&db::repository_path(common_dir))? else {
+            return Ok(vec![]);
         };
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
-            Err(e) => return Err(error(e)),
-        };
-        let prefix = format!("{}...", escape_branch(head));
-        let mut bases = vec![];
-        for entry in entries {
-            let name = entry.map_err(error)?.file_name();
-            let name = name.to_str().ok_or_else(|| {
-                Error::LocalPr(format!(
-                    "Couldn't list the local PRs in {}: a file's name is not UTF-8",
-                    dir.display()
-                ))
-            })?;
-            if let Some(base) = name
-                .strip_prefix(&prefix)
-                .and_then(|rest| rest.strip_suffix(".json"))
-            {
-                let base = base.replace("%2F", "/").replace("%25", "%");
-                // The branch's files review (see [`LocalBackend::for_files`]), which is no PR.
-                if base != head {
-                    bases.push(base);
-                }
-            }
-        }
-        bases.sort();
-        Ok(bases)
+        let path = db.path().to_owned();
+        let sql = |e| db::sql_error(&path, e);
+        db.read(|tx| {
+            // A review into the branch itself is the branch's files review, which is no PR.
+            let mut statement = tx
+                .prepare(
+                    "SELECT base FROM targets WHERE kind = 'review' AND head = ?1 AND base != ?1
+                     ORDER BY base",
+                )
+                .map_err(sql)?;
+            let bases = statement
+                .query_map([head], |row| row.get(0))
+                .map_err(sql)?
+                .collect::<rusqlite::Result<Vec<String>>>()
+                .map_err(sql)?;
+            Ok(bases)
+        })
     }
 
     fn read(&self) -> Res<PrFile> {
-        let text = match fs::read_to_string(&self.path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Ok(PrFile {
-                    version: VERSION,
-                    head: self.head.clone(),
-                    base: self.base.clone(),
-                    viewed: BTreeMap::new(),
-                    reviews: vec![],
-                    threads: vec![],
-                    github_pr: None,
-                    github_viewed: None,
-                    messages: vec![],
-                    walkthroughs: vec![],
-                    walkthrough_viewed: BTreeMap::new(),
-                });
-            }
-            Err(e) => return Err(self.error("read", e)),
+        let Some(mut db) = Db::open_existing(&self.path)? else {
+            return Ok(self.empty());
         };
-        let file: PrFile = serde_json::from_str(&text)
-            .map_err(|e| Error::LocalPr(format!("Couldn't read {}: {e}", self.path.display())))?;
-        if file.version > VERSION {
-            return Err(Error::LocalPr(format!(
-                "Couldn't read {}: it was written by a newer delta",
-                self.path.display()
-            )));
-        }
+        let path = db.path().to_owned();
+        let sql = |e| db::sql_error(&path, e);
+        let file = db.read(|tx| match self.target().id(tx).map_err(sql)? {
+            Some(id) => load_pr(tx, id, self.empty()).map_err(sql),
+            None => Ok(self.empty()),
+        })?;
+        self.check(&file)?;
+        Ok(file)
+    }
+
+    /// Refuse a local PR whose draft review isn't the reviewer's.
+    fn check(&self, file: &PrFile) -> Res<()> {
         let mut drafts = file
             .reviews
             .iter()
             .filter(|r| r.state == ReviewState::Draft);
         if let Some(draft) = drafts.find(|r| r.author != self.reviewer) {
             return Err(Error::LocalPr(format!(
-                "Couldn't read {}: its draft review is by {}, but git's user.name is {}",
-                self.path.display(),
-                draft.author,
-                self.reviewer
+                "Couldn't read the review of {} into {}: its draft review is by {}, but git's \
+                 user.name is {}",
+                self.head, self.base, draft.author, self.reviewer
             )));
         }
-        Ok(file)
+        Ok(())
     }
 
     /// Change what is recorded as `change` says.
     fn update(&self, change: impl FnOnce(&mut PrFile)) -> Res<()> {
-        let dir = self.path.parent().expect("the store is in a directory");
-        fs::create_dir_all(dir).map_err(|e| self.error("write", e))?;
-        let _lock = Lock::acquire(&self.path.with_extension("json.lock"))?;
-        let mut file = self.read()?;
-        change(&mut file);
-        self.write(file)
+        let mut db = Db::open(&self.path)?;
+        let path = db.path().to_owned();
+        let sql = |e| db::sql_error(&path, e);
+        db.write(|tx| {
+            let id = self.target().id_or_insert(tx).map_err(sql)?;
+            let mut file = load_pr(tx, id, self.empty()).map_err(sql)?;
+            self.check(&file)?;
+            change(&mut file);
+            save_pr(tx, id, &file).map_err(sql)
+        })
     }
 
     /// Move the local PR to the base `base`, with its threads, drafts and messages, as when its
@@ -4097,39 +4096,308 @@ impl Store {
     /// `github_pr` is given, update the recorded link to it and clear the cached Viewed checkboxes
     /// so they are fetched for the new base.
     fn move_to(&self, base: &str, github_pr: Option<&GitHubPr>) -> Res<()> {
-        let moved = Self {
-            path: self.path.with_file_name(Self::file_name(&self.head, base)),
-            head: self.head.clone(),
-            base: base.to_owned(),
-            reviewer: self.reviewer.clone(),
+        let mut db = Db::open(&self.path)?;
+        let path = db.path().to_owned();
+        let sql = |e| db::sql_error(&path, e);
+        let moved = Target::Review {
+            head: &self.head,
+            base,
         };
-        let _lock = Lock::acquire(&self.path.with_extension("json.lock"))?;
-        let _moved_lock = Lock::acquire(&moved.path.with_extension("json.lock"))?;
-        if moved.path.exists() {
-            return Err(not_handled(&format!(
-                "{} has local PRs into {} and {base}",
-                self.head, self.base
-            )));
-        }
-        let mut file = self.read()?;
-        file.base = base.to_owned();
-        if let Some(pr) = github_pr {
-            file.github_pr = Some(GitHubLink::of(pr));
-            file.github_viewed = None;
-        }
-        moved.write(file)?;
-        fs::remove_file(&self.path).map_err(|e| self.error("remove", e))
+        db.write(|tx| {
+            if moved.id(tx).map_err(sql)?.is_some() {
+                return Err(not_handled(&format!(
+                    "{} has local PRs into {} and {base}",
+                    self.head, self.base
+                )));
+            }
+            let id = self.target().id_or_insert(tx).map_err(sql)?;
+            let mut file = load_pr(tx, id, self.empty()).map_err(sql)?;
+            self.check(&file)?;
+            tx.execute(
+                "UPDATE targets SET base = ?1 WHERE id = ?2",
+                params![base, id],
+            )
+            .map_err(sql)?;
+            file.base = base.to_owned();
+            if let Some(pr) = github_pr {
+                file.github_pr = Some(GitHubLink::of(pr));
+                file.github_viewed = None;
+            }
+            save_pr(tx, id, &file).map_err(sql)
+        })
+    }
+}
+
+/// What is recorded of the local PR `target`, into `file`, which says its head and base.
+fn load_pr(tx: &Transaction, target: i64, mut file: PrFile) -> rusqlite::Result<PrFile> {
+    let mut statement = tx.prepare(
+        "SELECT reviewer, path, blob FROM viewed WHERE target_id = ?1 ORDER BY reviewer, path",
+    )?;
+    let mut rows = statement.query([target])?;
+    while let Some(row) = rows.next()? {
+        file.viewed
+            .entry(row.get(0)?)
+            .or_default()
+            .insert(row.get(1)?, row.get(2)?);
     }
 
-    /// Write `file`, while holding the lock.
-    fn write(&self, mut file: PrFile) -> Res<()> {
-        file.version = VERSION;
-        write_json_locked(&self.path, &file)
+    let mut statement = tx.prepare(
+        "SELECT id, author, state, github_id, mine, head, body, created_at FROM pr_reviews
+         WHERE target_id = ?1 ORDER BY position",
+    )?;
+    file.reviews = statement
+        .query_map([target], |row| {
+            Ok(StoredReview {
+                id: row.get(0)?,
+                author: row.get(1)?,
+                state: db::enum_from(row, 2)?,
+                github: row.get(3)?,
+                mine: row.get(4)?,
+                head: row.get(5)?,
+                body: row.get(6)?,
+                created_at: row.get(7)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+
+    file.threads = db::load_threads(tx, target)?;
+    file.messages = db::load_messages(tx, target)?;
+
+    file.github_pr = tx
+        .query_row(
+            "SELECT number, url, state, described FROM github_prs WHERE target_id = ?1",
+            [target],
+            |row| {
+                Ok(GitHubLink {
+                    number: row.get(0)?,
+                    url: row.get(1)?,
+                    state: match row.get::<_, Option<String>>(2)? {
+                        Some(_) => Some(db::enum_from(row, 2)?),
+                        None => None,
+                    },
+                    described: match row.get::<_, Option<String>>(3)? {
+                        Some(_) => Some(db::json_from(row, 3)?),
+                        None => None,
+                    },
+                })
+            },
+        )
+        .optional()?;
+    file.github_viewed = tx
+        .query_row(
+            "SELECT files FROM github_viewed WHERE target_id = ?1",
+            [target],
+            |row| db::json_from(row, 0),
+        )
+        .optional()?;
+
+    let mut spans: HashMap<(String, i64), Vec<walkthrough::Span>> = HashMap::new();
+    let mut statement = tx.prepare(
+        "SELECT walkthrough_id, step, path, old_start, old_end, new_start, new_end,
+                context_before, context_after
+         FROM walkthrough_spans WHERE target_id = ?1 ORDER BY walkthrough_id, step, position",
+    )?;
+    let mut rows = statement.query([target])?;
+    while let Some(row) = rows.next()? {
+        let lines = |start: usize| -> rusqlite::Result<Option<[u32; 2]>> {
+            Ok(match row.get::<_, Option<u32>>(start)? {
+                Some(first) => Some([first, row.get(start + 1)?]),
+                None => None,
+            })
+        };
+        spans
+            .entry((row.get(0)?, row.get(1)?))
+            .or_default()
+            .push(walkthrough::Span {
+                path: row.get(2)?,
+                old_lines: lines(3)?,
+                new_lines: lines(5)?,
+                context_before: row.get(7)?,
+                context_after: row.get(8)?,
+            });
+    }
+    let mut steps: HashMap<String, Vec<walkthrough::Step>> = HashMap::new();
+    let mut statement = tx.prepare(
+        "SELECT walkthrough_id, position, title, comment, attention FROM walkthrough_steps
+         WHERE target_id = ?1 ORDER BY walkthrough_id, position",
+    )?;
+    let mut rows = statement.query([target])?;
+    while let Some(row) = rows.next()? {
+        let walkthrough: String = row.get(0)?;
+        let position: i64 = row.get(1)?;
+        let step = walkthrough::Step {
+            title: row.get(2)?,
+            comment: row.get(3)?,
+            attention: db::enum_from(row, 4)?,
+            spans: spans
+                .remove(&(walkthrough.clone(), position))
+                .unwrap_or_default(),
+        };
+        steps.entry(walkthrough).or_default().push(step);
+    }
+    let mut statement = tx.prepare(
+        "SELECT id, from_oid, to_oid, summary, agent, created_at FROM walkthroughs
+         WHERE target_id = ?1 ORDER BY position",
+    )?;
+    file.walkthroughs = statement
+        .query_map([target], |row| {
+            let id: String = row.get(0)?;
+            Ok(Walkthrough {
+                steps: steps.remove(&id).unwrap_or_default(),
+                id,
+                from_oid: row.get(1)?,
+                to_oid: row.get(2)?,
+                summary: row.get(3)?,
+                agent: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+
+    let mut statement = tx.prepare(
+        "SELECT reviewer, span FROM walkthrough_viewed WHERE target_id = ?1
+         ORDER BY reviewer, span",
+    )?;
+    let mut rows = statement.query([target])?;
+    while let Some(row) = rows.next()? {
+        file.walkthrough_viewed
+            .entry(row.get(0)?)
+            .or_default()
+            .insert(row.get(1)?);
+    }
+    Ok(file)
+}
+
+/// Make `file` what is recorded of the local PR `target`.
+fn save_pr(tx: &Transaction, target: i64, file: &PrFile) -> rusqlite::Result<()> {
+    for table in [
+        "viewed",
+        "pr_reviews",
+        "walkthroughs",
+        "walkthrough_viewed",
+        "github_prs",
+        "github_viewed",
+    ] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE target_id = ?1"),
+            [target],
+        )?;
     }
 
-    fn error(&self, doing: &str, e: io::Error) -> Error {
-        Error::LocalPr(format!("Couldn't {doing} {}: {e}", self.path.display()))
+    let mut insert =
+        tx.prepare("INSERT INTO viewed (target_id, reviewer, path, blob) VALUES (?1, ?2, ?3, ?4)")?;
+    for (reviewer, ticked) in &file.viewed {
+        for (path, blob) in ticked {
+            insert.execute(params![target, reviewer, path, blob])?;
+        }
     }
+
+    let mut insert = tx.prepare(
+        "INSERT INTO pr_reviews (target_id, position, id, author, state, github_id, mine, head,
+                                 body, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+    )?;
+    for (position, review) in file.reviews.iter().enumerate() {
+        insert.execute(params![
+            target,
+            position,
+            review.id,
+            review.author,
+            db::enum_text(&review.state),
+            review.github,
+            review.mine,
+            review.head,
+            review.body,
+            review.created_at,
+        ])?;
+    }
+
+    db::save_threads(tx, target, &file.threads)?;
+    db::save_messages(tx, target, &file.messages)?;
+
+    if let Some(link) = &file.github_pr {
+        tx.execute(
+            "INSERT INTO github_prs (target_id, number, url, state, described)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                target,
+                link.number,
+                link.url,
+                link.state.as_ref().map(db::enum_text),
+                link.described.as_ref().map(db::json_text),
+            ],
+        )?;
+    }
+    if let Some(viewed) = &file.github_viewed {
+        tx.execute(
+            "INSERT INTO github_viewed (target_id, files) VALUES (?1, ?2)",
+            params![target, db::json_text(viewed)],
+        )?;
+    }
+
+    let mut insert_walkthrough = tx.prepare(
+        "INSERT INTO walkthroughs (target_id, position, id, from_oid, to_oid, summary, agent,
+                                   created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )?;
+    let mut insert_step = tx.prepare(
+        "INSERT INTO walkthrough_steps (target_id, walkthrough_id, position, title, comment,
+                                        attention)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    let mut insert_span = tx.prepare(
+        "INSERT INTO walkthrough_spans (target_id, walkthrough_id, step, position, path,
+                                        old_start, old_end, new_start, new_end, context_before,
+                                        context_after)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+    )?;
+    for (position, walkthrough) in file.walkthroughs.iter().enumerate() {
+        insert_walkthrough.execute(params![
+            target,
+            position,
+            walkthrough.id,
+            walkthrough.from_oid,
+            walkthrough.to_oid,
+            walkthrough.summary,
+            walkthrough.agent,
+            walkthrough.created_at,
+        ])?;
+        for (step_position, step) in walkthrough.steps.iter().enumerate() {
+            insert_step.execute(params![
+                target,
+                walkthrough.id,
+                step_position,
+                step.title,
+                step.comment,
+                db::enum_text(&step.attention),
+            ])?;
+            for (position, span) in step.spans.iter().enumerate() {
+                insert_span.execute(params![
+                    target,
+                    walkthrough.id,
+                    step_position,
+                    position,
+                    span.path,
+                    span.old_lines.map(|[first, _]| first),
+                    span.old_lines.map(|[_, last]| last),
+                    span.new_lines.map(|[first, _]| first),
+                    span.new_lines.map(|[_, last]| last),
+                    span.context_before,
+                    span.context_after,
+                ])?;
+            }
+        }
+    }
+
+    let mut insert = tx.prepare(
+        "INSERT INTO walkthrough_viewed (target_id, reviewer, span) VALUES (?1, ?2, ?3)",
+    )?;
+    for (reviewer, spans) in &file.walkthrough_viewed {
+        for span in spans {
+            insert.execute(params![target, reviewer, span])?;
+        }
+    }
+    Ok(())
 }
 
 /// Turn a branch name into a readable PR title: strip leading path prefixes (`user/foo` -> `foo`),
@@ -4158,6 +4426,88 @@ fn title_from_branch(branch: &str) -> String {
     let mut chars = trimmed.chars();
     let first = chars.next().expect("non-empty").to_uppercase();
     format!("{first}{}", chars.as_str())
+}
+
+/// What is recorded of the local PR `head` into `base` in the repository whose shared git
+/// directory is `common_dir`, as JSON, if anything is.
+#[cfg(test)]
+pub(crate) fn recorded_json(
+    common_dir: &Path,
+    head: &str,
+    base: &str,
+) -> Option<serde_json::Value> {
+    let store = Store::new(common_dir, head, base, "");
+    let mut db = Db::open_existing(&store.path).unwrap()?;
+    db.read(|tx| {
+        Ok(store
+            .target()
+            .id(tx)
+            .unwrap()
+            .map(|id| serde_json::to_value(load_pr(tx, id, store.empty()).unwrap()).unwrap()))
+    })
+    .unwrap()
+}
+
+/// Make `json`, as [`recorded_json`] gives it, what is recorded of the local PR `head` into
+/// `base`.
+#[cfg(test)]
+pub(crate) fn record_json(common_dir: &Path, head: &str, base: &str, json: serde_json::Value) {
+    let store = Store::new(common_dir, head, base, "");
+    let file: PrFile = serde_json::from_value(json).unwrap();
+    Db::open(&store.path)
+        .unwrap()
+        .write(|tx| {
+            let id = store.target().id_or_insert(tx).unwrap();
+            save_pr(tx, id, &file).unwrap();
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// Everything recorded in the database at `path`, target by target, as JSON.
+#[cfg(test)]
+pub(crate) fn database_json(path: &Path) -> serde_json::Value {
+    let mut db = Db::open_existing(path).unwrap().unwrap();
+    db.read(|tx| {
+        let mut statement = tx
+            .prepare("SELECT id, kind, head, base, worktree, dir FROM targets ORDER BY id")
+            .unwrap();
+        let targets: Vec<(i64, serde_json::Value)> = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    serde_json::json!({
+                        "kind": row.get::<_, String>(1)?,
+                        "head": row.get::<_, Option<String>>(2)?,
+                        "base": row.get::<_, Option<String>>(3)?,
+                        "worktree": row.get::<_, Option<String>>(4)?,
+                        "dir": row.get::<_, Option<String>>(5)?,
+                    }),
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let json = targets
+            .into_iter()
+            .map(|(id, mut target)| {
+                if let (Some(head), Some(base)) = (target["head"].as_str(), target["base"].as_str())
+                {
+                    let store = Store::new(Path::new(""), head, base, "");
+                    target["review"] =
+                        serde_json::to_value(load_pr(tx, id, store.empty()).unwrap()).unwrap();
+                } else {
+                    target["threads"] =
+                        serde_json::to_value(db::load_threads(tx, id).unwrap()).unwrap();
+                    target["messages"] =
+                        serde_json::to_value(db::load_messages(tx, id).unwrap()).unwrap();
+                }
+                target
+            })
+            .collect();
+        Ok(serde_json::Value::Array(json))
+    })
+    .unwrap()
 }
 
 #[cfg(test)]

@@ -144,14 +144,9 @@ fn ticks_are_shared_by_the_repositorys_worktrees() {
     assert!(line_with(&ctx, "added.txt").contains("[x]"));
 }
 
-/// Where the PR `feature` into `main` is recorded.
-fn review_file_path(ctx: &TestContext) -> std::path::PathBuf {
-    ctx.dir.join(".git/delta/review/feature...main.json")
-}
-
-/// The JSON file the PR `feature` into `main` is recorded in.
+/// What is recorded of the PR `feature` into `main`.
 fn review_file(ctx: &TestContext) -> serde_json::Value {
-    serde_json::from_str(&fs::read_to_string(review_file_path(ctx)).unwrap()).unwrap()
+    super::storage::review_store(&ctx.dir, "feature", "main")
 }
 
 #[test]
@@ -1051,8 +1046,10 @@ fn review_comment_on_a_line_not_in_the_diff_is_an_error() {
             "{error}"
         );
     }
-    let path = ctx.dir.join(".git/delta/review/feature...main.json");
-    assert!(!path.exists(), "nothing is recorded");
+    assert!(
+        !super::storage::review_recorded(&ctx.dir, "feature", "main"),
+        "nothing is recorded"
+    );
 }
 
 #[test]
@@ -2546,11 +2543,7 @@ fn a_thread_on_a_file_not_in_the_diff_is_said_not_to_be_shown() {
     .unwrap();
     let mut file = review_file(&ctx);
     file["threads"][0]["anchor"]["path"] = "elsewhere.txt".into();
-    fs::write(
-        review_file_path(&ctx),
-        serde_json::to_string_pretty(&file).unwrap(),
-    )
-    .unwrap();
+    super::storage::set_review_store(&ctx.dir, "feature", "main", file);
     let mut app = init_app(&mut ctx);
 
     ctx.update(&mut app, keys("RR"));
@@ -2875,9 +2868,9 @@ fn oo_on_a_branch_with_no_commits_since_its_base_is_an_error() {
     );
 }
 
-/// Where the PR `feature` into `release` is recorded.
-fn release_file_path(ctx: &TestContext) -> std::path::PathBuf {
-    ctx.dir.join(".git/delta/review/feature...release.json")
+/// Whether anything is recorded of the PR `feature` into `release`.
+fn release_recorded(ctx: &TestContext) -> bool {
+    super::storage::review_recorded(&ctx.dir, "feature", "release")
 }
 
 /// A comment on `feature`, as the review command line writes it, into the base `base` if given.
@@ -2964,11 +2957,7 @@ fn oo_on_a_branch_linked_to_another_github_pr_is_an_error() {
     ctx.update(&mut app, keys("RR"));
     let mut file = review_file(&ctx);
     file["github_pr"]["number"] = 8.into();
-    fs::write(
-        review_file_path(&ctx),
-        serde_json::to_string_pretty(&file).unwrap(),
-    )
-    .unwrap();
+    super::storage::set_review_store(&ctx.dir, "feature", "main", file);
 
     let mut app = init_app(&mut ctx);
     app.state.github = Arc::clone(&github) as Arc<dyn GitHub>;
@@ -3001,7 +2990,7 @@ fn oo_moves_a_local_pr_into_another_base_than_githubs_to_githubs_base() {
         screen.contains("local PR has moved from release to"),
         "{screen}"
     );
-    assert!(!release_file_path(&ctx).exists());
+    assert!(!release_recorded(&ctx));
     let file = review_file(&ctx);
     assert_eq!(file["threads"][0]["comments"][0]["body"], "hello", "{file}");
 
@@ -3030,7 +3019,7 @@ fn oo_moves_a_linked_pr_whose_github_pr_was_retargeted() {
     app.state.github = Arc::clone(&github) as Arc<dyn GitHub>;
     ctx.update(&mut app, keys("RR"));
     comment_with_base(&ctx, Some("release"));
-    assert!(release_file_path(&ctx).exists());
+    assert!(release_recorded(&ctx));
 
     // GitHub retargets the PR to `main`.
     *github.base_ref.borrow_mut() = "main".to_owned();
@@ -3044,7 +3033,7 @@ fn oo_moves_a_linked_pr_whose_github_pr_was_retargeted() {
         screen.contains("local PR has moved from release to"),
         "{screen}"
     );
-    assert!(!release_file_path(&ctx).exists());
+    assert!(!release_recorded(&ctx));
     let file = review_file(&ctx);
     assert_eq!(file["threads"][0]["comments"][0]["body"], "hello", "{file}");
     assert_eq!(file["github_pr"]["described"]["base_ref"], "main", "{file}");
@@ -3075,11 +3064,7 @@ fn oo_recovers_from_a_stored_pr_whose_link_has_a_stale_base() {
     // Simulate a stored file whose recorded GitHub link still points to the old base.
     let mut file = review_file(&ctx);
     file["github_pr"]["described"]["base_ref"] = serde_json::json!("release");
-    fs::write(
-        review_file_path(&ctx),
-        serde_json::to_string_pretty(&file).unwrap(),
-    )
-    .unwrap();
+    super::storage::set_review_store(&ctx.dir, "feature", "main", file);
 
     let mut app = init_app(&mut ctx);
     app.state.github = Arc::clone(&github) as Arc<dyn GitHub>;
@@ -3248,7 +3233,7 @@ fn review_show_moves_a_local_pr_into_another_base_than_githubs_to_githubs_base()
         "{printed}"
     );
     assert!(printed.contains("hello"), "{printed}");
-    assert!(!release_file_path(&ctx).exists());
+    assert!(!release_recorded(&ctx));
 }
 
 /// A branch with more than one local PR, into different bases, is not handled yet.
@@ -3259,7 +3244,7 @@ fn oo_on_a_branch_with_two_local_prs_is_an_error() {
     run(&ctx.dir, &["git", "branch", "release", "main"]);
     comment_with_base(&ctx, None);
     comment_with_base(&ctx, Some("release"));
-    assert!(release_file_path(&ctx).exists());
+    assert!(release_recorded(&ctx));
     let mut app = init_app(&mut ctx);
 
     ctx.update(&mut app, keys("RR"));
@@ -4732,9 +4717,7 @@ fn send_message_command_sets_env_for_workspace_file_and_commit_threads() {
     let ws = crate::threads::workspace::WorkspaceThreads::for_repo(&repo).unwrap();
     ws.add_commit_comment(&head_oid, "", "initial commit", "why this commit?")
         .unwrap();
-    let store_path = crate::threads::workspace::store_path_for_root(&ctx.dir);
-    let store: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&store_path).unwrap()).unwrap();
+    let store = super::storage::workspace_store(&ctx.dir);
     let commit_thread = store["threads"][0]["id"].as_str().unwrap().to_owned();
 
     ws.send_message_with_label(
@@ -4753,8 +4736,7 @@ fn send_message_command_sets_env_for_workspace_file_and_commit_threads() {
     );
 
     ws.add_comment("file-one", 1, "check this line").unwrap();
-    let store: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&store_path).unwrap()).unwrap();
+    let store = super::storage::workspace_store(&ctx.dir);
     let file_thread = store["threads"][1]["id"].as_str().unwrap().to_owned();
 
     ws.send_message_with_label(

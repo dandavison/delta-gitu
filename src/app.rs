@@ -307,7 +307,7 @@ impl App {
         let history_dir = repo
             .as_deref()
             .map(|r| r.path().join("delta"))
-            .unwrap_or_else(crate::pr::workspace::threads_dir);
+            .unwrap_or_else(crate::threads::db::data_dir);
         let prompt = prompt::Prompt::with_history(history_dir, read_only);
 
         let mut app = Self {

@@ -1,4 +1,4 @@
-use crate::{Res, error::Error};
+use crate::{Res, error::Error, threads::db::Changes};
 use git2::Repository;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
@@ -64,7 +64,8 @@ impl FileWatcher {
         })
     }
 
-    /// Watch a single file and its workspace threads store file when running outside a git repo.
+    /// Watch a single file and the database holding its workspace threads, when running outside a
+    /// git repo.
     pub fn for_file(file: &Path, store: &Path) -> Res<Self> {
         let pending_updates = Arc::new(AtomicBool::new(false));
         let pending_updates_w = pending_updates.clone();
@@ -106,8 +107,8 @@ impl FileWatcher {
         self.pending_updates.swap(false, Ordering::Relaxed)
     }
 
-    /// Whether only a threads/review store file changed (needs thread redecoration, not a full
-    /// repo refresh).
+    /// Whether only threads changed: another connection committed to their database, or an agent
+    /// began or stopped listening. They need redrawing, not a full repo refresh.
     pub fn pending_thread_updates(&self) -> bool {
         self.pending_thread_updates.swap(false, Ordering::Relaxed)
     }
@@ -167,15 +168,8 @@ fn watch(
     // A linked worktree's git dir and refs live outside its working directory.
     let common_dir_outside_workdir =
         (!git_dirs.common_dir.starts_with(&workdir)).then(|| git_dirs.common_dir.clone());
-    let workspace_store = crate::threads::workspace::store_path_for_root(&workdir);
-    let workspace_store_dir = workspace_store.parent().map(Path::to_path_buf);
-    if let Some(dir) = &workspace_store_dir {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let workspace_store_dir = workspace_store_dir.map(|d| canonical(&d));
-    let workspace_store_path = workspace_store_dir
-        .as_ref()
-        .and_then(|d| workspace_store.file_name().map(|n| d.join(n)));
+    // The repository's database, which has its reviews and its worktrees' threads.
+    let mut database = Changes::new(crate::threads::db::repository_path(&git_dirs.common_dir));
 
     let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
         let event = match res {
@@ -195,27 +189,29 @@ fn watch(
             if matches!(event.kind, EventKind::Modify(_)) && path.is_dir() {
                 continue;
             }
-            if workspace_store_path.as_deref() == Some(path.as_path()) {
-                log::info!("Workspace threads changed: {:?} ({:?})", path, event.kind);
+            if database.is_database_file(&path) {
+                match database.changed() {
+                    Ok(false) => continue,
+                    Ok(true) => {}
+                    Err(e) => report(&errors, format!("File watcher error: {e}")),
+                }
+                log::info!("Threads changed: {:?} ({:?})", path, event.kind);
                 seen.lock()
                     .expect("no watcher thread panics holding it")
                     .push(path);
                 pending_thread_updates_w.store(true, Ordering::Relaxed);
                 break;
             }
-            if workspace_store_dir
-                .as_deref()
-                .is_some_and(|dir| path.starts_with(dir))
-            {
+            if git_dirs.is_listener(&path) {
+                log::info!("Listening agents changed: {:?} ({:?})", path, event.kind);
+                seen.lock()
+                    .expect("no watcher thread panics holding it")
+                    .push(path);
+                pending_thread_updates_w.store(true, Ordering::Relaxed);
+                break;
+            }
+            if git_dirs.is_delta(&path) {
                 continue;
-            }
-            if git_dirs.is_thread_store(&path) {
-                log::info!("Review threads changed: {:?} ({:?})", path, event.kind);
-                seen.lock()
-                    .expect("no watcher thread panics holding it")
-                    .push(path);
-                pending_thread_updates_w.store(true, Ordering::Relaxed);
-                break;
             }
             let relevant = match git_dirs.is_relevant(&path) {
                 Some(relevant) => relevant,
@@ -257,14 +253,6 @@ fn watch(
             .add(&common_dir, RecursiveMode::Recursive)
             .map_err(Error::FileWatcher)?;
     }
-    if let Some(dir) = workspace_store.parent()
-        && dir.exists()
-    {
-        let dir = canonical(dir);
-        if !dir.starts_with(&workdir) {
-            let _ = paths.add(&dir, RecursiveMode::NonRecursive);
-        }
-    }
     paths.commit().map_err(Error::FileWatcher)?;
 
     log::info!(
@@ -293,9 +281,12 @@ fn watch_file(
         let _ = std::fs::create_dir_all(d);
         canonical(d)
     });
-    let store_target = store_dir
-        .as_ref()
-        .and_then(|d| store.file_name().map(|n| d.join(n)));
+    let mut database = Changes::new(
+        store_dir
+            .as_ref()
+            .and_then(|d| store.file_name().map(|n| d.join(n)))
+            .unwrap_or_else(|| store.to_path_buf()),
+    );
 
     let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
         let event = match res {
@@ -319,7 +310,12 @@ fn watch_file(
                 pending_updates_w.store(true, Ordering::Relaxed);
                 break;
             }
-            if store_target.as_deref() == Some(path.as_path()) {
+            if database.is_database_file(&path) {
+                match database.changed() {
+                    Ok(false) => continue,
+                    Ok(true) => {}
+                    Err(e) => report(&errors, format!("File watcher error: {e}")),
+                }
                 seen.lock()
                     .expect("no watcher thread panics holding it")
                     .push(path);
@@ -356,15 +352,18 @@ struct GitDirs {
 }
 
 impl GitDirs {
-    /// Whether `path` is a delta review store file under `<common_dir>/delta/` (not a lock file).
-    fn is_thread_store(&self, path: &Path) -> bool {
-        let Ok(rel) = path.strip_prefix(&self.common_dir) else {
-            return false;
-        };
-        if path.extension().is_some_and(|ext| ext == "lock") {
-            return false;
-        }
-        rel.starts_with("delta")
+    /// Whether `path` is under `<common_dir>/delta/`, where delta keeps the repository's
+    /// database and its record of listening agents.
+    fn is_delta(&self, path: &Path) -> bool {
+        path.strip_prefix(&self.common_dir)
+            .is_ok_and(|rel| rel.starts_with("delta"))
+    }
+
+    /// Whether `path` is the record of a listening agent (not a lock file).
+    fn is_listener(&self, path: &Path) -> bool {
+        path.strip_prefix(&self.common_dir)
+            .is_ok_and(|rel| rel.starts_with("delta/review/listeners"))
+            && path.extension().is_none_or(|ext| ext != "lock")
     }
 
     /// Whether a change to `path` can affect what gitu shows, or `None` if

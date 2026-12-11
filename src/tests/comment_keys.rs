@@ -13,9 +13,7 @@ fn setup_notes(ctx: &mut TestContext) {
 
 /// The bodies of the comments in `ctx.dir`'s workspace threads, thread by thread.
 fn workspace_bodies(ctx: &TestContext) -> Vec<Vec<String>> {
-    let path = crate::threads::workspace::store_path_for_root(&ctx.dir);
-    let store: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let store = super::storage::workspace_store(&ctx.dir);
     store["threads"]
         .as_array()
         .unwrap()

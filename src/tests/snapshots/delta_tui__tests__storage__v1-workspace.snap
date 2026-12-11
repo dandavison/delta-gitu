@@ -1,0 +1,27 @@
+---
+source: src/tests/storage.rs
+expression: "review_cli(&ctx.dir, &[\"show\", \"--workspace\"])"
+---
+# Threads in local
+
+## Commit 2030bf1: add added.txt
+
+Thread id: 00237fff097e
+
+**CI** (local-only, 2026-12-10 20:36)
+
+On a commit.
+
+## lines.txt:1
+
+Thread id: 99501494e3f5
+
+````
+> keep
+  new
+  keep
+````
+
+**CI** (local-only, 2026-12-10 20:36)
+
+On a working-tree line.

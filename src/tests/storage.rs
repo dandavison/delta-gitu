@@ -189,3 +189,121 @@ fn reading_threads_creates_no_database() {
 
     assert!(!repository_database(&ctx.dir).exists());
 }
+
+fn common_dir(dir: &Path) -> PathBuf {
+    git2::Repository::open(dir)
+        .unwrap()
+        .commondir()
+        .to_path_buf()
+}
+
+/// What is recorded of the review of `head` into `base` in the repository at `dir`, as JSON.
+pub(super) fn review_store(dir: &Path, head: &str, base: &str) -> serde_json::Value {
+    crate::pr::local::recorded_json(&common_dir(dir), head, base)
+        .unwrap_or_else(|| panic!("nothing is recorded of {head} into {base}"))
+}
+
+/// Whether anything is recorded of the review of `head` into `base` in the repository at `dir`.
+pub(super) fn review_recorded(dir: &Path, head: &str, base: &str) -> bool {
+    crate::pr::local::recorded_json(&common_dir(dir), head, base).is_some()
+}
+
+/// Make `json`, as [`review_store`] gives it, what is recorded of the review of `head` into
+/// `base` in the repository at `dir`.
+pub(super) fn set_review_store(dir: &Path, head: &str, base: &str, json: serde_json::Value) {
+    crate::pr::local::record_json(&common_dir(dir), head, base, json);
+}
+
+/// What is recorded of the workspace threads of `root`, as JSON.
+pub(super) fn workspace_store(root: &Path) -> serde_json::Value {
+    crate::threads::workspace::recorded_json(root)
+}
+
+/// The schema of the database at `path`: each table's, index's and trigger's SQL, without the
+/// statistics tables SQLite makes for itself.
+fn schema(path: &Path) -> Vec<(String, String, Option<String>)> {
+    let db = rusqlite::Connection::open(path).unwrap();
+    let mut statement = db
+        .prepare(
+            "SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_stat%'
+             ORDER BY type, name",
+        )
+        .unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// The fixtures of the released schema versions, oldest first: a database at each, with rows in
+/// every table.
+fn schema_fixtures() -> Vec<(usize, PathBuf)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/schema");
+    let mut fixtures: Vec<(usize, PathBuf)> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let version = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .and_then(|stem| stem.strip_prefix('v'))
+                .and_then(|n| n.parse().ok())
+                .unwrap_or_else(|| panic!("not a schema fixture: {}", path.display()));
+            (version, path)
+        })
+        .collect();
+    fixtures.sort();
+    fixtures
+}
+
+/// A database at each released schema version is migrated to the schema a new database has, and
+/// everything recorded in it is read, by the code that reads it and by `delta tui threads show`.
+#[test]
+fn a_database_at_each_released_schema_version_is_migrated_and_read() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    let new = temp_dir::TempDir::new().unwrap();
+    let new = new.path().join("delta.sqlite3");
+    drop(crate::threads::db::Db::open(&new).unwrap());
+    let database = repository_database(&ctx.dir);
+    std::fs::create_dir_all(database.parent().unwrap()).unwrap();
+
+    for (version, fixture) in schema_fixtures() {
+        for file in ["delta.sqlite3", "delta.sqlite3-wal", "delta.sqlite3-shm"] {
+            let _ = std::fs::remove_file(database.with_file_name(file));
+        }
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute_batch(&std::fs::read_to_string(&fixture).unwrap())
+            .unwrap();
+
+        let recorded = crate::pr::local::database_json(&database);
+
+        assert_eq!(schema(&database), schema(&new), "v{version}");
+        let db = rusqlite::Connection::open(&database).unwrap();
+        let integrity: String = db
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok", "v{version}");
+        let violations = db
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .query_map([], |_| Ok(()))
+            .unwrap()
+            .count();
+        assert_eq!(violations, 0, "v{version}");
+        insta::assert_snapshot!(
+            format!("v{version}"),
+            serde_json::to_string_pretty(&recorded).unwrap()
+        );
+        insta::assert_snapshot!(
+            format!("v{version}-review"),
+            review_cli(&ctx.dir, &["show", "--head", "feature", "--base", "main"])
+        );
+        insta::assert_snapshot!(
+            format!("v{version}-workspace"),
+            review_cli(&ctx.dir, &["show", "--workspace"])
+        );
+    }
+}

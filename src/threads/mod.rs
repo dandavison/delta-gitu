@@ -1,6 +1,7 @@
 //! Line-anchored comment threads on workspace files and PRs: threads under the lines they are on,
 //! an inline comment editor, `@` messaging to agents, and optional PR state layered on top.
 
+pub(crate) mod db;
 pub(crate) mod store;
 pub(crate) mod workspace;
 

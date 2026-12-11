@@ -1,0 +1,491 @@
+---
+source: src/tests/storage.rs
+expression: "serde_json::to_string_pretty(&recorded).unwrap()"
+---
+[
+  {
+    "base": "main",
+    "dir": null,
+    "head": "feature",
+    "kind": "review",
+    "review": {
+      "base": "main",
+      "github_pr": {
+        "described": {
+          "base_oid": "d5760954ce31f9eb647a7618024d215ad1d0bc80",
+          "base_ref": "main",
+          "body": "The PR description.",
+          "checks": "SUCCESS",
+          "commits": 2,
+          "head_oid": "2030bf1ff9b545fcfb7e7d1baac705de0fb84967",
+          "id": "PR_kwDOAAAD",
+          "is_draft": true,
+          "mergeable": "MERGEABLE",
+          "review_decision": "REVIEW_REQUIRED",
+          "title": "Feature"
+        },
+        "number": 7,
+        "state": "OPEN",
+        "url": "https://github.com/o/r/pull/7"
+      },
+      "github_viewed": {
+        "added.txt": "viewed",
+        "lines.txt": "dismissed"
+      },
+      "head": "feature",
+      "messages": [
+        {
+          "answer": {
+            "agent": "bot",
+            "at": "2026-12-10T12:09:00-05:00",
+            "body": "Done: one chapter."
+          },
+          "body": "Write a walkthrough.",
+          "commit": "2030bf1ff9b545fcfb7e7d1baac705de0fb84967",
+          "created_at": "2026-12-10T12:00:00-05:00",
+          "delivered_at": "2026-12-10T12:00:01-05:00",
+          "done_at": "2026-12-10T12:10:00-05:00",
+          "id": "c0ffee000006",
+          "label": "walkthrough",
+          "merge_base": "d5760954ce31f9eb647a7618024d215ad1d0bc80",
+          "progress": "Reading the diff.",
+          "to": "bot"
+        },
+        {
+          "body": "Is this right?",
+          "commit": "2030bf1ff9b545fcfb7e7d1baac705de0fb84967",
+          "created_at": "2026-12-10T12:30:00-05:00",
+          "id": "c0ffee000007",
+          "merge_base": "d5760954ce31f9eb647a7618024d215ad1d0bc80",
+          "thread": "c00342ce6fb1"
+        }
+      ],
+      "reviews": [
+        {
+          "author": "CI",
+          "body": "",
+          "created_at": "2026-12-10T20:36:46.250013-05:00",
+          "head": "2030bf1ff9b545fcfb7e7d1baac705de0fb84967",
+          "id": "6316eb65d062",
+          "mine": false,
+          "state": "draft"
+        },
+        {
+          "author": "colleague",
+          "body": "Looks good overall.",
+          "created_at": "2026-12-10T09:00:00-05:00",
+          "github": "PRR_kwDOAAAB",
+          "head": "2030bf1ff9b545fcfb7e7d1baac705de0fb84967",
+          "id": "R_1",
+          "mine": false,
+          "state": "submitted"
+        }
+      ],
+      "threads": [
+        {
+          "anchor": {
+            "after": [
+              "keep"
+            ],
+            "before": [
+              "keep"
+            ],
+            "commit": "2030bf1ff9b545fcfb7e7d1baac705de0fb84967",
+            "line": 2,
+            "path": "lines.txt",
+            "side": "new",
+            "text": [
+              "new"
+            ]
+          },
+          "comments": [
+            {
+              "author": "CI",
+              "body": "A draft comment on a line.",
+              "created_at": "2026-12-10T20:36:46.250013-05:00",
+              "id": "c796fd83d50f",
+              "review": "6316eb65d062"
+            },
+            {
+              "agent": "bot",
+              "author": "CI",
+              "body": "An agent's local-only reply.",
+              "created_at": "2026-12-10T20:36:46.258677-05:00",
+              "id": "7d7a79dcda57",
+              "review": null,
+              "session": "%3"
+            },
+            {
+              "agent": "bot",
+              "author": "CI",
+              "body": "An agent's progress.",
+              "created_at": "2026-12-10T20:36:46.262365-05:00",
+              "id": "03364751ac46",
+              "review": null,
+              "unfinished": true
+            }
+          ],
+          "id": "c00342ce6fb1",
+          "resolved": false,
+          "subject": "line"
+        },
+        {
+          "anchor": {
+            "after": [
+              "keep"
+            ],
+            "before": [
+              "keep"
+            ],
+            "commit": "d5760954ce31f9eb647a7618024d215ad1d0bc80",
+            "line": 2,
+            "path": "lines.txt",
+            "side": "old",
+            "text": [
+              "old"
+            ]
+          },
+          "comments": [
+            {
+              "author": "CI",
+              "body": "On an old line.",
+              "created_at": "2026-12-10T20:36:46.266953-05:00",
+              "id": "18df1e193a05",
+              "review": "6316eb65d062"
+            }
+          ],
+          "id": "8903629762c4",
+          "resolved": false,
+          "subject": "line"
+        },
+        {
+          "anchor": {
+            "after": [],
+            "before": [],
+            "commit": "2030bf1ff9b545fcfb7e7d1baac705de0fb84967",
+            "line": 0,
+            "path": "added.txt",
+            "side": "new",
+            "text": []
+          },
+          "comments": [
+            {
+              "author": "CI",
+              "body": "On a whole file.",
+              "created_at": "2026-12-10T20:36:46.271223-05:00",
+              "id": "0a416b2d9df6",
+              "review": "6316eb65d062"
+            }
+          ],
+          "id": "6c4d376c4f72",
+          "resolved": false,
+          "subject": "file"
+        },
+        {
+          "anchor": {
+            "after": [],
+            "before": [],
+            "commit": "2030bf1ff9b545fcfb7e7d1baac705de0fb84967",
+            "line": 0,
+            "path": "",
+            "side": "new",
+            "text": []
+          },
+          "comments": [
+            {
+              "author": "CI",
+              "body": "On the whole review.",
+              "created_at": "2026-12-10T20:36:46.275016-05:00",
+              "id": "3a507b7767d3",
+              "review": null
+            }
+          ],
+          "id": "f173252525de",
+          "resolved": false,
+          "subject": "review"
+        },
+        {
+          "anchor": {
+            "after": [],
+            "before": [],
+            "commit": "2030bf1ff9b545fcfb7e7d1baac705de0fb84967",
+            "line": 3,
+            "path": "lines.txt",
+            "side": "new",
+            "start_line": 1,
+            "text": [
+              "keep",
+              "new",
+              "keep"
+            ]
+          },
+          "comments": [
+            {
+              "author": "colleague",
+              "body": "Why three lines?",
+              "created_at": "2026-12-10T09:00:00-05:00",
+              "github": "PRRC_kwDOAAAC",
+              "id": "PRRC_kwDOAAAC",
+              "reactions": [
+                {
+                  "count": 3,
+                  "emoji": "+1",
+                  "people": [
+                    {
+                      "login": "me",
+                      "url": "https://github.com/me"
+                    },
+                    {
+                      "login": "you",
+                      "url": "https://github.com/you"
+                    }
+                  ]
+                },
+                {
+                  "count": 1,
+                  "emoji": "eyes",
+                  "people": [
+                    {
+                      "login": "me",
+                      "url": "https://github.com/me"
+                    }
+                  ]
+                }
+              ],
+              "review": "R_1",
+              "url": "https://github.com/o/r/pull/7#discussion_r2"
+            },
+            {
+              "author": "CI",
+              "body": "A draft reply that a sync began posting.",
+              "created_at": "2026-12-10T10:00:00-05:00",
+              "id": "c0ffee000001",
+              "posting_since": "2026-12-10T10:05:00-05:00",
+              "review": "6316eb65d062"
+            }
+          ],
+          "github": "PRRC_kwDOAAAC",
+          "id": "PRRC_kwDOAAAC",
+          "resolved": true,
+          "subject": "line"
+        },
+        {
+          "anchor": {
+            "after": [],
+            "before": [],
+            "commit": "",
+            "line": 1,
+            "path": "",
+            "side": "new",
+            "text": [
+              "The PR description."
+            ]
+          },
+          "comments": [
+            {
+              "author": "CI",
+              "body": "On the description.",
+              "created_at": "2026-12-10T11:00:00-05:00",
+              "id": "c0ffee000003",
+              "review": null
+            }
+          ],
+          "id": "c0ffee000002",
+          "resolved": false,
+          "subject": "prbody"
+        },
+        {
+          "anchor": {
+            "after": [],
+            "before": [],
+            "commit": "",
+            "line": 0,
+            "path": "0aa7fe478d83",
+            "side": "new",
+            "text": []
+          },
+          "comments": [
+            {
+              "author": "CI",
+              "body": "On the walkthrough.",
+              "created_at": "2026-12-10T11:30:00-05:00",
+              "id": "c0ffee000005",
+              "review": null
+            }
+          ],
+          "id": "c0ffee000004",
+          "resolved": false,
+          "subject": "walkthrough"
+        }
+      ],
+      "viewed": {
+        "CI": {
+          "added.txt": "d81cc0710eb6cf9efd5b920a8453e1e07157b6cd"
+        },
+        "colleague": {
+          "lines.txt": ""
+        }
+      },
+      "walkthrough_viewed": {
+        "CI": [
+          "0aa7fe478d83:0:0"
+        ]
+      },
+      "walkthroughs": [
+        {
+          "agent": "bot",
+          "created_at": "2026-12-10T20:36:46.280521-05:00",
+          "from_oid": "d5760954ce31f9eb647a7618024d215ad1d0bc80",
+          "id": "0aa7fe478d83",
+          "steps": [
+            {
+              "attention": "low",
+              "comment": "The new file.",
+              "spans": [
+                {
+                  "context_after": 3,
+                  "context_before": 3,
+                  "path": "added.txt"
+                }
+              ],
+              "title": "Add added.txt"
+            },
+            {
+              "attention": "high",
+              "comment": "The changed line.",
+              "spans": [
+                {
+                  "context_after": 2,
+                  "context_before": 1,
+                  "new_lines": [
+                    2,
+                    2
+                  ],
+                  "old_lines": [
+                    2,
+                    2
+                  ],
+                  "path": "lines.txt"
+                }
+              ]
+            }
+          ],
+          "summary": "Replaces old with new and adds added.txt.",
+          "to_oid": "2030bf1ff9b545fcfb7e7d1baac705de0fb84967"
+        }
+      ]
+    },
+    "worktree": null
+  },
+  {
+    "base": null,
+    "dir": null,
+    "head": null,
+    "kind": "worktree",
+    "messages": [
+      {
+        "body": "Explain this line.",
+        "created_at": "2026-12-10T13:00:00-05:00",
+        "delivered_at": "2026-12-10T13:00:01-05:00",
+        "id": "c0ffee000008",
+        "thread": "99501494e3f5"
+      }
+    ],
+    "threads": [
+      {
+        "anchor": {
+          "after": [
+            "new",
+            "keep"
+          ],
+          "before": [],
+          "commit": "",
+          "line": 1,
+          "path": "lines.txt",
+          "side": "new",
+          "text": [
+            "keep"
+          ]
+        },
+        "comments": [
+          {
+            "author": "CI",
+            "body": "On a working-tree line.",
+            "created_at": "2026-12-10T20:36:46.282950-05:00",
+            "id": "ab37faa76b35",
+            "review": null
+          }
+        ],
+        "id": "99501494e3f5",
+        "resolved": false,
+        "subject": "line"
+      },
+      {
+        "anchor": {
+          "after": [],
+          "before": [],
+          "commit": "2030bf1ff9b545fcfb7e7d1baac705de0fb84967",
+          "commit_anchor": {
+            "oid": "2030bf1ff9b545fcfb7e7d1baac705de0fb84967",
+            "patch_id": "9c9b5ac6b21da263ce19bc1c3ed81bced81ca318",
+            "subject": "add added.txt"
+          },
+          "line": 0,
+          "path": "2030bf1ff9b545fcfb7e7d1baac705de0fb84967",
+          "side": "new",
+          "text": []
+        },
+        "comments": [
+          {
+            "author": "CI",
+            "body": "On a commit.",
+            "created_at": "2026-12-10T20:36:46.294317-05:00",
+            "id": "5a5851ab4a3b",
+            "review": null
+          }
+        ],
+        "id": "00237fff097e",
+        "resolved": false,
+        "subject": "commit"
+      }
+    ],
+    "worktree": ""
+  },
+  {
+    "base": null,
+    "dir": "/notes",
+    "head": null,
+    "kind": "directory",
+    "messages": [],
+    "threads": [
+      {
+        "anchor": {
+          "after": [],
+          "before": [
+            "# Notes"
+          ],
+          "commit": "",
+          "line": 2,
+          "path": "notes.md",
+          "side": "new",
+          "text": [
+            "hello"
+          ]
+        },
+        "comments": [
+          {
+            "author": "CI",
+            "body": "Outside git.",
+            "created_at": "2026-12-10T14:00:00-05:00",
+            "id": "c0ffee00000a",
+            "review": null
+          }
+        ],
+        "id": "c0ffee000009",
+        "resolved": false,
+        "subject": "line"
+      }
+    ],
+    "worktree": null
+  }
+]

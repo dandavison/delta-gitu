@@ -1,18 +1,15 @@
-//! Shared persistence, anchoring, CRUD, import, quoting, messaging, and markdown rendering for
-//! line-anchored threads — used by both workspace threads and local PRs.
+//! Stored threads and messages, anchoring, CRUD, import, quoting, messaging, and markdown
+//! rendering for line-anchored threads — used by both workspace threads and local PRs. They are
+//! stored in a database (see [`super::db`]).
 
 use super::{Reaction, Side, Subject, Thread, Working};
 use crate::{Res, error::Error};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
-    fs, io,
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
+    io,
+    path::Path,
 };
-
-/// The on-disk JSON schema version.
-pub(crate) const VERSION: u32 = 1;
 
 /// How many lines before and after a comment's line an anchor records.
 pub(crate) const CONTEXT: usize = 3;
@@ -27,9 +24,6 @@ pub(crate) const ADDED_LOCAL: &str = "Comment added, local-only";
 /// Why a thread's first comment can't be deleted while it has replies.
 pub(crate) const HAS_REPLIES: &str =
     "Couldn't delete the comment: it starts a thread with replies. Delete the replies first";
-
-/// How long to wait for another delta tui to finish writing.
-const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Comments on a line (or whole file): the first and its replies.
 #[derive(Serialize, Deserialize)]
@@ -1020,77 +1014,4 @@ pub(crate) fn spawn_send_message_command_in(
         cancelled,
         events: rx,
     })
-}
-
-/// Read JSON from `path`, returning `default()` when `path` does not exist.
-pub(crate) fn read_json<T: DeserializeOwned>(path: &Path, default: impl FnOnce() -> T) -> Res<T> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(default()),
-        Err(e) => {
-            return Err(Error::Threads(format!(
-                "Couldn't read {}: {e}",
-                path.display()
-            )));
-        }
-    };
-    serde_json::from_str(&text)
-        .map_err(|e| Error::Threads(format!("Couldn't read {}: {e}", path.display())))
-}
-
-/// Write `value` atomically to `path` via a temporary file beside it (caller must hold [`Lock`]).
-pub(crate) fn write_json_locked<T: Serialize>(path: &Path, value: &T) -> Res<()> {
-    let text = serde_json::to_string_pretty(value).expect("store value is JSON");
-    let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    fs::write(&temporary, text + "\n")
-        .map_err(|e| Error::Threads(format!("Couldn't write {}: {e}", path.display())))?;
-    fs::rename(&temporary, path)
-        .map_err(|e| Error::Threads(format!("Couldn't write {}: {e}", path.display())))
-}
-
-/// A lock file, held until dropped.
-pub(crate) struct Lock(PathBuf);
-
-impl Lock {
-    pub(crate) fn acquire(path: &Path) -> Res<Self> {
-        let start = Instant::now();
-        loop {
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
-            {
-                Ok(_) => return Ok(Self(path.to_owned())),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists || being_removed(&e) => {
-                    if start.elapsed() > LOCK_TIMEOUT {
-                        return Err(Error::Threads(format!(
-                            "Couldn't write threads: {} has been there for over {}s. \
-                             Remove it if no delta tui is writing",
-                            path.display(),
-                            LOCK_TIMEOUT.as_secs()
-                        )));
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(e) => {
-                    return Err(Error::Threads(format!(
-                        "Couldn't lock {}: {e}",
-                        path.display()
-                    )));
-                }
-            }
-        }
-    }
-}
-
-/// Whether `e`, from creating a lock file, is Windows refusing to create it while another writer
-/// is still removing it, which it says is access denied: the lock is held until it is removed.
-fn being_removed(e: &io::Error) -> bool {
-    cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
 }
