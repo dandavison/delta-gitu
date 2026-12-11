@@ -125,8 +125,10 @@ impl RealPr {
         Ok(String::from_utf8(out).unwrap())
     }
 
+    /// What `threads show` shows, as JSON.
     fn json(&self) -> serde_json::Value {
-        serde_json::from_str(&self.review(&["show", "--format", "json"], "").unwrap()).unwrap()
+        crate::pr::cli::threads_json(&[], git2::Repository::open(&self.dir).ok(), self.github())
+            .unwrap()
     }
 
     /// The bodies of the comments in the user's pending review on GitHub, as GitHub has them.

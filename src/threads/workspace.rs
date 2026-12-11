@@ -5,18 +5,17 @@
 use super::{
     Comment, CommitResolutionCache, Side, Subject, Thread, ThreadsBackend, Working,
     store::{
-        ADDED_LOCAL, Anchor, CommitAnchor, HAS_REPLIES, ImportPayload, Lock, MarkdownThread,
-        SendMessageContext, StartedMessage, StoredComment, StoredMessage, StoredThread, VERSION,
+        ADDED_LOCAL, Anchor, CommitAnchor, HAS_REPLIES, ImportPayload, MarkdownThread,
+        SendMessageContext, StartedMessage, StoredComment, StoredMessage, StoredThread,
         build_anchor, locate, merge_imported, message_matches_listener, message_recipients, new_id,
-        prepare_import, quote_from_lines, read_json, replace_unfinished,
-        spawn_send_message_command_in, threads_markdown, undeliver_messages, working_messages,
-        write_json_locked,
+        prepare_import, quote_from_lines, replace_unfinished, spawn_send_message_command_in,
+        threads_markdown, undeliver_messages, working_messages,
     },
 };
+use crate::threads::db::{self, Db, Target};
 use crate::{Res, error::Error, pr::remote::Consent};
 use git2::Repository;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     env, fs, io,
@@ -34,7 +33,18 @@ pub(crate) struct WorkspaceThreads {
     reviewer: String,
     agent: Option<String>,
     session: Option<String>,
+    /// The database the threads are stored in.
     store_path: PathBuf,
+    /// Which of the database's targets the threads are.
+    location: Location,
+}
+
+/// Which target of its database a workspace is.
+enum Location {
+    /// A worktree of a repository, by git's id for it: '' for the main worktree.
+    Worktree(String),
+    /// A directory that is no git worktree's root, by its canonical path.
+    Directory(String),
 }
 
 /// A message from the user to an agent in a workspace.
@@ -49,33 +59,58 @@ pub(crate) struct WorkspaceMessage {
 
 #[derive(Serialize, Deserialize)]
 struct WorkspaceFile {
-    version: u32,
     root: String,
     threads: Vec<StoredThread>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     messages: Vec<StoredMessage>,
 }
 
-/// The directory holding workspace thread stores.
-pub(crate) fn threads_dir() -> PathBuf {
+/// The database storing the workspace threads of `root`, and their target in it: the
+/// repository's, if `root` is the root of one of its worktrees, else the database for
+/// directories outside git.
+fn location(root: &Path) -> (PathBuf, Location) {
+    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let root = canonical(root);
+    if let Ok(repo) = Repository::open(&root)
+        && repo.workdir().map(canonical).as_deref() == Some(root.as_path())
+    {
+        let worktree = if repo.is_worktree() {
+            repo.path()
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        return (
+            db::repository_path(repo.commondir()),
+            Location::Worktree(worktree),
+        );
+    }
+    (
+        db::directory_path(),
+        Location::Directory(root.to_string_lossy().into_owned()),
+    )
+}
+
+/// The database storing the workspace threads of `root`.
+pub(crate) fn store_path_for_root(root: &Path) -> PathBuf {
+    location(root).0
+}
+
+/// The directory delta stored workspace threads in, as JSON files, before it used SQLite:
+/// `DELTA_THREADS_DIR`, or `$XDG_DATA_HOME/delta/threads`, or `~/.local/share/delta/threads`.
+fn old_threads_dir() -> PathBuf {
     if let Some(dir) = env::var_os("DELTA_THREADS_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(dir);
     }
-    if let Some(xdg) = env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(xdg).join("delta").join("threads");
-    }
-    if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(home)
-            .join(".local")
-            .join("share")
-            .join("delta")
-            .join("threads");
-    }
-    env::temp_dir().join("delta-threads")
+    db::data_dir().join("threads")
 }
 
-/// The JSON file storing workspace threads for `root`.
-pub(crate) fn store_path_for_root(root: &Path) -> PathBuf {
+/// The JSON file delta stored the workspace threads of `root` in before it used SQLite: named by
+/// the root's directory name and a hash of its path.
+fn old_json_path(root: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
     let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let hash = Sha256::digest(canonical.to_string_lossy().as_bytes());
     let hex: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
@@ -93,7 +128,112 @@ pub(crate) fn store_path_for_root(root: &Path) -> PathBuf {
         })
         .collect();
     let prefix = if name.is_empty() { "workspace" } else { &name };
-    threads_dir().join(format!("{prefix}-{hex}.json"))
+    old_threads_dir().join(format!("{prefix}-{hex}.json"))
+}
+
+/// The old JSON files of the workspace threads that belong in the database at `database`, with
+/// the target each belongs to there. For a repository's database, those of its worktrees; for the
+/// database for directories outside git, those of directories that are no worktree's root.
+fn old_json_files(database: &Path) -> Res<Vec<(PathBuf, Location)>> {
+    if database == db::directory_path() {
+        let dir = old_threads_dir();
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => {
+                return Err(Error::Threads(format!(
+                    "Couldn't read {}: {e}",
+                    dir.display()
+                )));
+            }
+        };
+        let mut files = vec![];
+        for entry in entries {
+            let path = entry
+                .map_err(|e| Error::Threads(format!("Couldn't read {}: {e}", dir.display())))?
+                .path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let file = read_old_json(&path)?;
+            if let (database, Location::Directory(dir)) = location(Path::new(&file.root))
+                && database == db::directory_path()
+            {
+                files.push((path, Location::Directory(dir)));
+            }
+        }
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        return Ok(files);
+    }
+    let common_dir = database
+        .parent()
+        .and_then(Path::parent)
+        .expect("a repository's database is in its git directory");
+    let Ok(repo) = Repository::open(common_dir) else {
+        return Ok(vec![]);
+    };
+    let mut roots = vec![];
+    if let Some(workdir) = repo.workdir() {
+        roots.push((workdir.to_path_buf(), String::new()));
+    }
+    let fail = |e: git2::Error| {
+        Error::Threads(format!(
+            "Couldn't list the worktrees of {}: {e}",
+            common_dir.display()
+        ))
+    };
+    for name in repo.worktrees().map_err(fail)?.iter().flatten() {
+        let worktree = repo.find_worktree(name).map_err(fail)?;
+        roots.push((worktree.path().to_path_buf(), name.to_owned()));
+    }
+    Ok(roots
+        .into_iter()
+        .map(|(root, worktree)| (old_json_path(&root), Location::Worktree(worktree)))
+        .filter(|(path, _)| path.exists())
+        .collect())
+}
+
+fn read_old_json(path: &Path) -> Res<WorkspaceFile> {
+    let text = fs::read_to_string(path)
+        .map_err(|e| Error::Threads(format!("Couldn't read {}: {e}", path.display())))?;
+    serde_json::from_str(&text)
+        .map_err(|e| Error::Threads(format!("Couldn't read {}: {e}", path.display())))
+}
+
+/// Whether there are old JSON files of workspace threads that belong in the database at
+/// `database`.
+pub(crate) fn old_json_exists(database: &Path) -> Res<bool> {
+    Ok(!old_json_files(database)?.is_empty())
+}
+
+/// Take into the new database that will be at `database` the workspace threads in the old JSON
+/// files that belong in it, leaving the files as they are.
+pub(crate) fn take_in_old_json(tx: &rusqlite::Transaction, database: &Path) -> Res<()> {
+    for (path, location) in old_json_files(database)? {
+        let file = read_old_json(&path)?;
+        let target = match &location {
+            Location::Worktree(worktree) => Target::Worktree(worktree),
+            Location::Directory(dir) => Target::Directory(dir),
+        };
+        let sql = |e| {
+            Error::Threads(format!(
+                "Couldn't take {} into {}: {e}",
+                path.display(),
+                database.display()
+            ))
+        };
+        let id = target.id_or_insert(tx).map_err(sql)?;
+        db::save_threads(tx, id, &file.threads).map_err(sql)?;
+        db::save_messages(tx, id, &file.messages).map_err(sql)?;
+    }
+    Ok(())
+}
+
+/// What is recorded of the workspace threads of `root`, as JSON.
+#[cfg(test)]
+pub(crate) fn recorded_json(root: &Path) -> serde_json::Value {
+    let threads = WorkspaceThreads::new(root.to_path_buf(), None).unwrap();
+    serde_json::to_value(threads.read_file().unwrap()).unwrap()
 }
 
 /// Author name for workspace comments: git `user.name` if available, else `$USER` / `"user"`.
@@ -123,7 +263,7 @@ impl WorkspaceThreads {
     /// worktree so CLI hints use `--workspace` and git `user.name` / branch are used.
     pub fn new(root: PathBuf, repo: Option<&Repository>) -> Res<Self> {
         let root = root.canonicalize().unwrap_or(root);
-        let store_path = store_path_for_root(&root);
+        let (store_path, location) = location(&root);
         let reviewer = workspace_reviewer(repo);
         let branch = repo.and_then(|r| crate::pr::local::current_branch(r).ok());
         Ok(Self {
@@ -134,6 +274,7 @@ impl WorkspaceThreads {
             agent: None,
             session: None,
             store_path,
+            location,
         })
     }
 
@@ -153,35 +294,54 @@ impl WorkspaceThreads {
         &self.store_path
     }
 
-    fn read_file(&self) -> Res<WorkspaceFile> {
-        let file = read_json(&self.store_path, || WorkspaceFile {
-            version: VERSION,
+    fn target(&self) -> Target<'_> {
+        match &self.location {
+            Location::Worktree(worktree) => Target::Worktree(worktree),
+            Location::Directory(dir) => Target::Directory(dir),
+        }
+    }
+
+    fn empty_file(&self) -> WorkspaceFile {
+        WorkspaceFile {
             root: self.root.to_string_lossy().into_owned(),
             threads: vec![],
             messages: vec![],
-        })?;
-        if file.version > VERSION {
-            return Err(Error::Threads(format!(
-                "Couldn't read {}: it was written by a newer delta",
-                self.store_path.display()
-            )));
         }
-        Ok(file)
+    }
+
+    fn read_file(&self) -> Res<WorkspaceFile> {
+        let Some(mut db) = Db::open_existing(&self.store_path)? else {
+            return Ok(self.empty_file());
+        };
+        let path = db.path().to_owned();
+        let sql = |e| db::sql_error(&path, e);
+        db.read(|tx| {
+            let Some(id) = self.target().id(tx).map_err(sql)? else {
+                return Ok(self.empty_file());
+            };
+            Ok(WorkspaceFile {
+                threads: db::load_threads(tx, id).map_err(sql)?,
+                messages: db::load_messages(tx, id).map_err(sql)?,
+                ..self.empty_file()
+            })
+        })
     }
 
     fn update_file(&self, change: impl FnOnce(&mut WorkspaceFile)) -> Res<()> {
-        let dir = self
-            .store_path
-            .parent()
-            .expect("workspace store is in a directory");
-        fs::create_dir_all(dir).map_err(|e| {
-            Error::Threads(format!("Couldn't write {}: {e}", self.store_path.display()))
-        })?;
-        let _lock = Lock::acquire(&self.store_path.with_extension("json.lock"))?;
-        let mut file = self.read_file()?;
-        change(&mut file);
-        file.version = VERSION;
-        write_json_locked(&self.store_path, &file)
+        let mut db = Db::open(&self.store_path)?;
+        let path = db.path().to_owned();
+        let sql = |e| db::sql_error(&path, e);
+        db.write(|tx| {
+            let id = self.target().id_or_insert(tx).map_err(sql)?;
+            let mut file = WorkspaceFile {
+                threads: db::load_threads(tx, id).map_err(sql)?,
+                messages: db::load_messages(tx, id).map_err(sql)?,
+                ..self.empty_file()
+            };
+            change(&mut file);
+            db::save_threads(tx, id, &file.threads).map_err(sql)?;
+            db::save_messages(tx, id, &file.messages).map_err(sql)
+        })
     }
 
     fn file_lines(&self, path: &str) -> Res<Vec<String>> {
@@ -1119,7 +1279,8 @@ impl WorkspaceThreads {
         Ok(out)
     }
 
-    /// All threads as JSON, for `delta tui threads show --format json`.
+    /// All threads as JSON, for tests.
+    #[cfg(test)]
     pub fn json(&self) -> Res<serde_json::Value> {
         let file = self.read_file()?;
         let threads = self.threads()?;

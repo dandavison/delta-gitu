@@ -2761,9 +2761,9 @@ fn setup_wide_context(ctx: &TestContext) -> Arc<FakeGitHub> {
     ))
 }
 
-/// The JSON file the PR `feature` into `main` is recorded in.
-fn feature_review_file(ctx: &TestContext) -> std::path::PathBuf {
-    ctx.dir.join(".git/delta/review/feature...main.json")
+/// What is recorded of the PR `feature` into `main`.
+fn feature_review(ctx: &TestContext) -> serde_json::Value {
+    super::storage::review_store(&ctx.dir, "feature", "main")
 }
 
 /// A new comment on a line the screen shows but GitHub's diff doesn't, where GitHub can't place
@@ -2785,8 +2785,7 @@ fn a_comment_on_a_line_outside_githubs_diff_is_local_only() {
     ctx.update(&mut app, keys("/hello<enter>"));
     let screen = ctx.redact_buffer();
     assert!(screen.contains("(local-only, unpushable"), "{screen}");
-    let file: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(feature_review_file(&ctx)).unwrap()).unwrap();
+    let file: serde_json::Value = feature_review(&ctx);
     let comment = &file["threads"][0]["comments"][0];
     assert_eq!(comment["body"], "hello", "{file}");
     assert!(comment["review"].is_null(), "{file}");
@@ -2802,8 +2801,7 @@ fn a_comment_on_a_context_line_in_githubs_diff_is_a_draft() {
 
     ctx.update(&mut app, keys("ihello<ctrl+s>"));
 
-    let file: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(feature_review_file(&ctx)).unwrap()).unwrap();
+    let file: serde_json::Value = feature_review(&ctx);
     assert!(
         !file["threads"][0]["comments"][0]["review"].is_null(),
         "{file}\n{}",
@@ -2829,8 +2827,7 @@ fn p_does_not_put_a_comment_github_cant_place_in_the_draft_review() {
         screen.contains("comments must be within 3 lines of a change"),
         "{screen}"
     );
-    let file: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(feature_review_file(&ctx)).unwrap()).unwrap();
+    let file: serde_json::Value = feature_review(&ctx);
     assert!(
         file["threads"][0]["comments"][0]["review"].is_null(),
         "{file}"
@@ -2849,12 +2846,10 @@ fn os_keeps_a_draft_thread_github_cant_take_local_only_and_posts_the_rest() {
         keys("RR/line-13<enter>ione<ctrl+s>/line-11<enter>itwo<ctrl+s>"),
     );
     // The first thread on line 15, where it would be had the code moved.
-    let path = feature_review_file(&ctx);
-    let mut file: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let mut file = feature_review(&ctx);
     file["threads"][0]["anchor"]["line"] = 15.into();
     file["threads"][0]["anchor"]["text"] = serde_json::json!(["line-15"]);
-    fs::write(&path, serde_json::to_string_pretty(&file).unwrap()).unwrap();
+    super::storage::set_review_store(&ctx.dir, "feature", "main", file);
     ctx.update(&mut app, keys("gr"));
 
     ctx.update(&mut app, keys("Rs"));
@@ -2894,10 +2889,7 @@ fn with_two_threads(ctx: &mut TestContext) -> App {
         keys("RR/new<enter>ion new<ctrl+s>/old<enter>ion old<ctrl+s>"),
     );
     // `i` on my own comment edits it, so the reply is an agent's.
-    let file: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(ctx.dir.join(".git/delta/review/feature...main.json")).unwrap(),
-    )
-    .unwrap();
+    let file = feature_review(ctx);
     let thread = file["threads"]
         .as_array()
         .unwrap()
@@ -3320,13 +3312,11 @@ fn os_keeps_local_an_unpushable_draft_a_sync_stopped_posting() {
     let mut app = init_app(&mut ctx, &github);
     ctx.update(&mut app, keys("RR/line-13<enter>ione<ctrl+s>"));
     // On line 15, and posted part way.
-    let path = feature_review_file(&ctx);
-    let mut file: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let mut file = feature_review(&ctx);
     file["threads"][0]["anchor"]["line"] = 15.into();
     file["threads"][0]["anchor"]["text"] = serde_json::json!(["line-15"]);
     file["threads"][0]["comments"][0]["posting_since"] = "2026-11-27T09:00:00-05:00".into();
-    fs::write(&path, serde_json::to_string_pretty(&file).unwrap()).unwrap();
+    super::storage::set_review_store(&ctx.dir, "feature", "main", file);
     ctx.update(&mut app, keys("gr"));
 
     ctx.update(&mut app, keys("Rs"));
@@ -3334,8 +3324,7 @@ fn os_keeps_local_an_unpushable_draft_a_sync_stopped_posting() {
     assert_eq!(*github.posted.borrow(), vec![]);
     let screen = screen_text(&ctx);
     assert!(screen.contains("1 thread kept local-only"), "{screen}");
-    let file: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let file = feature_review(&ctx);
     let comment = &file["threads"][0]["comments"][0];
     assert!(comment["review"].is_null(), "{file}");
     assert!(comment["posting_since"].is_null(), "{file}");
@@ -3370,8 +3359,7 @@ fn os_keeps_local_a_draft_thread_on_a_file_no_longer_in_the_diff() {
         screen.contains("1 thread kept local-only: file is not in the diff."),
         "{screen}"
     );
-    let file: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(feature_review_file(&ctx)).unwrap()).unwrap();
+    let file: serde_json::Value = feature_review(&ctx);
     let added = file["threads"]
         .as_array()
         .unwrap()
@@ -3393,12 +3381,10 @@ fn os_keeps_local_a_file_thread_not_in_the_diff_that_stopped_posting() {
     run(&ctx.dir, &["git", "rm", "added.txt"]);
     run(&ctx.dir, &["git", "commit", "-m", "drop added.txt"]);
     *github.commits.borrow_mut() = 3;
-    let path = feature_review_file(&ctx);
-    let mut file: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let mut file = feature_review(&ctx);
     file["threads"][0]["subject"] = "file".into();
     file["threads"][0]["comments"][0]["posting_since"] = "2026-11-27T09:00:00-05:00".into();
-    fs::write(&path, serde_json::to_string_pretty(&file).unwrap()).unwrap();
+    super::storage::set_review_store(&ctx.dir, "feature", "main", file);
     ctx.update(&mut app, keys("gr"));
 
     ctx.update(&mut app, keys("Rs"));
@@ -3409,8 +3395,7 @@ fn os_keeps_local_a_file_thread_not_in_the_diff_that_stopped_posting() {
         screen.contains("1 thread kept local-only: file is not in the diff."),
         "{screen}"
     );
-    let file: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let file = feature_review(&ctx);
     let comment = &file["threads"][0]["comments"][0];
     assert!(comment["review"].is_null(), "{file}");
     assert!(comment["posting_since"].is_null(), "{file}");

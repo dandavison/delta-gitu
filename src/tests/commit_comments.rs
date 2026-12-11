@@ -25,8 +25,7 @@ fn head_oid(dir: &std::path::Path) -> String {
 }
 
 fn workspace_store(ctx: &TestContext) -> serde_json::Value {
-    let path = crate::threads::workspace::store_path_for_root(&ctx.dir);
-    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    super::storage::workspace_store(&ctx.dir)
 }
 
 /// Pressing `i` on a commit row in log view creates a commit-level thread under that commit,
@@ -419,8 +418,9 @@ fn deleting_a_comment_keeps_thread_at_same_screen_row() {
 }
 
 /// With the file watcher enabled (as in real use), commenting or deleting a comment in a commit
-/// thread writes the workspace threads JSON file. The watcher must only redecorate threads — not
-/// trigger a full `git log` refresh that jumps the comment to the bottom of the screen.
+/// thread writes to the database holding the workspace threads. The watcher must only redecorate
+/// threads — not trigger a full `git log` refresh that jumps the comment to the bottom of the
+/// screen.
 #[test]
 fn file_watcher_on_workspace_threads_does_not_jump_log_view() {
     let mut ctx = setup_clone!();
@@ -486,13 +486,13 @@ fn file_watcher_on_workspace_threads_does_not_jump_log_view() {
     );
 }
 
-/// Writing the workspace threads store file must only set `pending_thread_updates` on the file
+/// Writing workspace threads to their database must only set `pending_thread_updates` on the file
 /// watcher, never `pending_updates` (which triggers a full `git log` / `git diff` refresh).
 #[test]
 fn workspace_threads_write_sets_thread_updates_not_repo_updates() {
     let ctx = setup_clone!();
     let repo = git2::Repository::open(&ctx.dir).unwrap();
-    let watcher = crate::file_watcher::FileWatcher::new(&repo).unwrap();
+    let mut watcher = crate::file_watcher::FileWatcher::new(&repo).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !watcher.is_watching() {
         assert!(

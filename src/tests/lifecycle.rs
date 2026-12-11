@@ -560,11 +560,14 @@ impl World {
         state
     }
 
+    /// What `threads show` shows in `store`, as JSON.
     fn json(&self, store: Store) -> serde_json::Value {
-        let out = self
-            .review(store, &["show", "--format", "json"], "")
-            .unwrap_or_else(|e| panic!("show --format json in {store:?}: {e}"));
-        serde_json::from_str(&out).unwrap()
+        let github = Arc::new(User {
+            server: Arc::clone(&self.server),
+            login: login(store.owner()),
+        });
+        crate::pr::cli::threads_json(&[], git2::Repository::open(&self.dirs[&store]).ok(), github)
+            .unwrap_or_else(|e| panic!("threads show in {store:?}: {e}"))
     }
 
     /// The id, in `store`'s local PR, of the comment whose text is `body`.

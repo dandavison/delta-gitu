@@ -20,10 +20,9 @@ fn cursor_row(ctx: &TestContext) -> String {
         .to_owned()
 }
 
-/// Where `ctx.dir`'s workspace threads are recorded.
+/// What is recorded of `ctx.dir`'s workspace threads.
 fn files_review(ctx: &TestContext) -> serde_json::Value {
-    let path = crate::threads::workspace::store_path_for_root(&ctx.dir);
-    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    super::storage::workspace_store(&ctx.dir)
 }
 
 /// `.` on a line of a diff opens its file whole, as committed, at that line.
@@ -778,9 +777,7 @@ fn file_view_and_threads_cli_work_outside_a_git_repo() {
     assert!(listened.contains("explain this"), "{listened}");
     assert!(listened.contains("--root "), "{listened}");
 
-    let store_path = crate::threads::workspace::store_path_for_root(&standalone);
-    let store: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&store_path).unwrap()).unwrap();
+    let store = super::storage::workspace_store(&standalone);
     let thread_id = store["threads"][0]["id"].as_str().unwrap();
     super::local_pr::review_cli_with_input(
         &standalone,

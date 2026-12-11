@@ -309,7 +309,7 @@ pub(crate) mod cli {
     };
     use crate::{
         Res,
-        cli::{ReviewCommand, ReviewSide, ShowFormat, ThreadsCommand},
+        cli::{ReviewCommand, ReviewSide, ThreadsCommand},
         error::Error,
     };
     use git2::Repository;
@@ -323,6 +323,48 @@ pub(crate) mod cli {
     enum CliTarget {
         Workspace(WorkspaceThreads),
         Pr(Box<LocalBackend>),
+    }
+
+    /// The threads `threads show <args>` shows, as JSON, with what tests check: each comment's id,
+    /// review and author, and each thread's line now.
+    #[cfg(test)]
+    pub(crate) fn threads_json(
+        args: &[&str],
+        repo: Option<Repository>,
+        github: Arc<dyn GitHub>,
+    ) -> Res<serde_json::Value> {
+        use clap::Parser;
+        let parsed =
+            crate::cli::Args::try_parse_from(["gitu", "threads", "show"].iter().chain(args))
+                .unwrap_or_else(|e| panic!("{e}"));
+        let Some(crate::cli::Commands::Threads {
+            command:
+                ThreadsCommand::Show {
+                    workspace,
+                    root,
+                    head,
+                    base,
+                },
+        }) = parsed.command
+        else {
+            unreachable!("threads show parses as threads show")
+        };
+        match resolve_target(
+            repo, github, workspace, &root, &head, &base, &None, &None, false,
+        )? {
+            CliTarget::Workspace(ws) => ws.json(),
+            CliTarget::Pr(pr) => pr.json(),
+        }
+    }
+
+    /// The current branch's PR's walkthrough chapters, as JSON.
+    #[cfg(test)]
+    pub(crate) fn walkthroughs_json(
+        repo: Repository,
+        github: Arc<dyn GitHub>,
+    ) -> Res<serde_json::Value> {
+        let pr = pr_by(repo, github, &None, &None, &None, &None)?;
+        Ok(serde_json::to_value(pr.walkthroughs()?).expect("JSON"))
     }
 
     fn require_repo(repo: Option<Repository>) -> Res<Repository> {
@@ -619,24 +661,6 @@ pub(crate) mod cli {
                 CliTarget::Pr(pr) => pr.delete(comment, consent(*publish)),
             },
             ThreadsCommand::Show {
-                format: ShowFormat::Json,
-                workspace,
-                root,
-                head,
-                base,
-            } => {
-                let value = match resolve_target(
-                    repo, github, *workspace, root, head, base, &None, &None, false,
-                )? {
-                    CliTarget::Workspace(ws) => ws.json()?,
-                    CliTarget::Pr(pr) => pr.json()?,
-                };
-                let json = serde_json::to_string_pretty(&value).expect("JSON");
-                writeln!(out, "{json}")
-                    .map_err(|e| Error::LocalPr(format!("Couldn't print threads: {e}")))
-            }
-            ThreadsCommand::Show {
-                format: ShowFormat::Markdown,
                 workspace,
                 root,
                 head,
@@ -850,17 +874,7 @@ pub(crate) mod cli {
                     )
                     .map_err(|e| Error::LocalPr(format!("Couldn't print the result: {e}")))
                 }
-                crate::cli::WalkthroughCommand::Show {
-                    format: ShowFormat::Json,
-                    head,
-                    base,
-                } => {
-                    let pr = pr_by(repo, Arc::clone(&github), head, base, &None, &None)?;
-                    let json = serde_json::to_string_pretty(&pr.walkthroughs()?).expect("JSON");
-                    writeln!(out, "{json}")
-                        .map_err(|e| Error::LocalPr(format!("Couldn't print walkthroughs: {e}")))
-                }
-                crate::cli::WalkthroughCommand::Show { head, base, .. } => {
+                crate::cli::WalkthroughCommand::Show { head, base } => {
                     let pr = pr_by(repo, Arc::clone(&github), head, base, &None, &None)?;
                     let md = super::walkthrough::format_markdown(&pr.walkthroughs()?);
                     out.write_all(md.as_bytes())

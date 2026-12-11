@@ -1,4 +1,4 @@
-use crate::{Res, error::Error};
+use crate::{Res, error::Error, threads::db::Changes};
 use git2::Repository;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
@@ -12,6 +12,10 @@ use std::{
 pub struct FileWatcher {
     pending_updates: Arc<AtomicBool>,
     pending_thread_updates: Arc<AtomicBool>,
+    /// The database of the threads shown, which is asked whether another connection has
+    /// committed to it each time [`FileWatcher::pending_thread_updates`] is called. File events
+    /// can't say: a commit writes to the `-wal` file before it can be seen, and nothing after.
+    database: Changes,
     /// Whether the watcher has started watching, which it does on a thread of its own some time
     /// after [`FileWatcher::new`] returns: on macOS, registering with fseventsd has taken over
     /// half a second. A change made before then is not seen. Only tests read it, to wait for it.
@@ -40,6 +44,9 @@ impl FileWatcher {
         let seen_w = Arc::clone(&seen);
         let git_dir = repo.path().to_path_buf();
         let workdir = repo.workdir().expect("Bare repos unhandled").to_path_buf();
+        // The repository's database, which has its reviews and its worktrees' threads.
+        let database =
+            Changes::without_waiting(crate::threads::db::repository_path(repo.commondir()))?;
 
         std::thread::spawn(move || {
             match watch(
@@ -58,18 +65,18 @@ impl FileWatcher {
         Ok(Self {
             pending_updates,
             pending_thread_updates,
+            database,
             watching,
             seen,
             errors,
         })
     }
 
-    /// Watch a single file and its workspace threads store file when running outside a git repo.
+    /// Watch a single file, and the database holding its workspace threads, when running outside
+    /// a git repo.
     pub fn for_file(file: &Path, store: &Path) -> Res<Self> {
         let pending_updates = Arc::new(AtomicBool::new(false));
         let pending_updates_w = pending_updates.clone();
-        let pending_thread_updates = Arc::new(AtomicBool::new(false));
-        let pending_thread_updates_w = pending_thread_updates.clone();
         let errors = Arc::new(Mutex::new(vec![]));
         let errors_w = Arc::clone(&errors);
         let watching = Arc::new(AtomicBool::new(false));
@@ -77,17 +84,10 @@ impl FileWatcher {
         let seen = Arc::new(Mutex::new(vec![]));
         let seen_w = Arc::clone(&seen);
         let file = file.to_path_buf();
-        let store = store.to_path_buf();
+        let database = Changes::without_waiting(store.to_path_buf())?;
 
         std::thread::spawn(move || {
-            match watch_file(
-                &file,
-                &store,
-                pending_updates_w,
-                pending_thread_updates_w,
-                Arc::clone(&errors_w),
-                seen_w,
-            ) {
+            match watch_file(&file, pending_updates_w, Arc::clone(&errors_w), seen_w) {
                 Ok(()) => watching_w.store(true, Ordering::Relaxed),
                 Err(e) => report(&errors_w, format!("File watcher stopped: {e}")),
             }
@@ -95,7 +95,8 @@ impl FileWatcher {
 
         Ok(Self {
             pending_updates,
-            pending_thread_updates,
+            pending_thread_updates: Arc::new(AtomicBool::new(false)),
+            database,
             watching,
             seen,
             errors,
@@ -106,10 +107,27 @@ impl FileWatcher {
         self.pending_updates.swap(false, Ordering::Relaxed)
     }
 
-    /// Whether only a threads/review store file changed (needs thread redecoration, not a full
-    /// repo refresh).
-    pub fn pending_thread_updates(&self) -> bool {
-        self.pending_thread_updates.swap(false, Ordering::Relaxed)
+    /// Whether only threads changed: another connection committed to their database, or an agent
+    /// began or stopped listening. They need redrawing, not a full repo refresh.
+    pub fn pending_thread_updates(&mut self) -> bool {
+        let committed = match self.database.changed() {
+            Ok(changed) => changed,
+            Err(e) => {
+                report(
+                    &self.errors,
+                    format!("Couldn't look for changes to threads: {e}"),
+                );
+                false
+            }
+        };
+        if committed {
+            log::info!("Threads changed: {:?}", self.database.path());
+            self.seen
+                .lock()
+                .expect("no watcher thread panics holding it")
+                .push(self.database.path().to_owned());
+        }
+        self.pending_thread_updates.swap(false, Ordering::Relaxed) || committed
     }
 
     /// Whether the watcher has started watching.
@@ -167,15 +185,6 @@ fn watch(
     // A linked worktree's git dir and refs live outside its working directory.
     let common_dir_outside_workdir =
         (!git_dirs.common_dir.starts_with(&workdir)).then(|| git_dirs.common_dir.clone());
-    let workspace_store = crate::threads::workspace::store_path_for_root(&workdir);
-    let workspace_store_dir = workspace_store.parent().map(Path::to_path_buf);
-    if let Some(dir) = &workspace_store_dir {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let workspace_store_dir = workspace_store_dir.map(|d| canonical(&d));
-    let workspace_store_path = workspace_store_dir
-        .as_ref()
-        .and_then(|d| workspace_store.file_name().map(|n| d.join(n)));
 
     let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
         let event = match res {
@@ -195,27 +204,17 @@ fn watch(
             if matches!(event.kind, EventKind::Modify(_)) && path.is_dir() {
                 continue;
             }
-            if workspace_store_path.as_deref() == Some(path.as_path()) {
-                log::info!("Workspace threads changed: {:?} ({:?})", path, event.kind);
+            if git_dirs.is_listener(&path) {
+                log::info!("Listening agents changed: {:?} ({:?})", path, event.kind);
                 seen.lock()
                     .expect("no watcher thread panics holding it")
                     .push(path);
                 pending_thread_updates_w.store(true, Ordering::Relaxed);
                 break;
             }
-            if workspace_store_dir
-                .as_deref()
-                .is_some_and(|dir| path.starts_with(dir))
-            {
+            // Commits to the database are looked for by `pending_thread_updates`.
+            if git_dirs.is_delta(&path) {
                 continue;
-            }
-            if git_dirs.is_thread_store(&path) {
-                log::info!("Review threads changed: {:?} ({:?})", path, event.kind);
-                seen.lock()
-                    .expect("no watcher thread panics holding it")
-                    .push(path);
-                pending_thread_updates_w.store(true, Ordering::Relaxed);
-                break;
             }
             let relevant = match git_dirs.is_relevant(&path) {
                 Some(relevant) => relevant,
@@ -257,14 +256,6 @@ fn watch(
             .add(&common_dir, RecursiveMode::Recursive)
             .map_err(Error::FileWatcher)?;
     }
-    if let Some(dir) = workspace_store.parent()
-        && dir.exists()
-    {
-        let dir = canonical(dir);
-        if !dir.starts_with(&workdir) {
-            let _ = paths.add(&dir, RecursiveMode::NonRecursive);
-        }
-    }
     paths.commit().map_err(Error::FileWatcher)?;
 
     log::info!(
@@ -278,9 +269,7 @@ fn watch(
 
 fn watch_file(
     file: &Path,
-    store: &Path,
     pending_updates_w: Arc<AtomicBool>,
-    pending_thread_updates_w: Arc<AtomicBool>,
     errors: Arc<Mutex<Vec<String>>>,
     seen: Arc<Mutex<Vec<PathBuf>>>,
 ) -> Res<()> {
@@ -289,13 +278,6 @@ fn watch_file(
     let file_target = file_dir
         .as_ref()
         .and_then(|d| file.file_name().map(|n| d.join(n)));
-    let store_dir = store.parent().map(|d| {
-        let _ = std::fs::create_dir_all(d);
-        canonical(d)
-    });
-    let store_target = store_dir
-        .as_ref()
-        .and_then(|d| store.file_name().map(|n| d.join(n)));
 
     let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
         let event = match res {
@@ -319,31 +301,15 @@ fn watch_file(
                 pending_updates_w.store(true, Ordering::Relaxed);
                 break;
             }
-            if store_target.as_deref() == Some(path.as_path()) {
-                seen.lock()
-                    .expect("no watcher thread panics holding it")
-                    .push(path);
-                pending_thread_updates_w.store(true, Ordering::Relaxed);
-                break;
-            }
         }
     })
     .map_err(Error::FileWatcher)?;
 
-    let mut paths = watcher.paths_mut();
     if let Some(dir) = &file_dir {
-        paths
-            .add(dir, RecursiveMode::NonRecursive)
+        watcher
+            .watch(dir, RecursiveMode::NonRecursive)
             .map_err(Error::FileWatcher)?;
     }
-    if let Some(dir) = &store_dir
-        && file_dir.as_ref() != Some(dir)
-    {
-        paths
-            .add(dir, RecursiveMode::NonRecursive)
-            .map_err(Error::FileWatcher)?;
-    }
-    paths.commit().map_err(Error::FileWatcher)?;
     std::mem::forget(watcher);
     Ok(())
 }
@@ -356,15 +322,18 @@ struct GitDirs {
 }
 
 impl GitDirs {
-    /// Whether `path` is a delta review store file under `<common_dir>/delta/` (not a lock file).
-    fn is_thread_store(&self, path: &Path) -> bool {
-        let Ok(rel) = path.strip_prefix(&self.common_dir) else {
-            return false;
-        };
-        if path.extension().is_some_and(|ext| ext == "lock") {
-            return false;
-        }
-        rel.starts_with("delta")
+    /// Whether `path` is under `<common_dir>/delta/`, where delta keeps the repository's
+    /// database and its record of listening agents.
+    fn is_delta(&self, path: &Path) -> bool {
+        path.strip_prefix(&self.common_dir)
+            .is_ok_and(|rel| rel.starts_with("delta"))
+    }
+
+    /// Whether `path` is the record of a listening agent (not a lock file).
+    fn is_listener(&self, path: &Path) -> bool {
+        path.strip_prefix(&self.common_dir)
+            .is_ok_and(|rel| rel.starts_with("delta/review/listeners"))
+            && path.extension().is_none_or(|ext| ext != "lock")
     }
 
     /// Whether a change to `path` can affect what gitu shows, or `None` if

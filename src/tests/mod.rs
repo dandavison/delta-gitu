@@ -66,6 +66,7 @@ mod show_config;
 mod stage;
 mod stash;
 mod status;
+mod storage;
 #[cfg(unix)]
 mod terminal_input;
 mod theme;
