@@ -492,7 +492,7 @@ fn file_watcher_on_workspace_threads_does_not_jump_log_view() {
 fn workspace_threads_write_sets_thread_updates_not_repo_updates() {
     let ctx = setup_clone!();
     let repo = git2::Repository::open(&ctx.dir).unwrap();
-    let watcher = crate::file_watcher::FileWatcher::new(&repo).unwrap();
+    let mut watcher = crate::file_watcher::FileWatcher::new(&repo).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !watcher.is_watching() {
         assert!(

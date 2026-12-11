@@ -131,9 +131,6 @@ impl Db {
             .map_err(|e| sql_error(&self.path, e))?;
         let value = write(&transaction)?;
         transaction.commit().map_err(|e| sql_error(&self.path, e))?;
-        if !POLL {
-            committed(&self.path)?;
-        }
         Ok(value)
     }
 }
@@ -299,42 +296,16 @@ pub(crate) fn sql_error(path: &Path, e: rusqlite::Error) -> Error {
     Error::Threads(format!("Couldn't use {}: {e}", path.display()))
 }
 
-/// Whether to look for commits to a database by other connections every [`POLL_INTERVAL`]
-/// rather than on file events in its directory. On Windows a write to a file that stays open, as
-/// the `-wal` file does, may be reported late or not at all.
-pub(crate) const POLL: bool = cfg!(windows);
-
-/// Say, by writing a file beside the database at `path`, that a write to it has committed, for
-/// those waiting on file events in its directory. A commit writes to the `-wal` file before it
-/// can be seen, and nothing after: on Linux, the event for that write can be handled before the
-/// commit can be seen, and there would be no later event to look again on.
-fn committed(path: &Path) -> Res<()> {
-    let mut committed = path.as_os_str().to_owned();
-    committed.push("-committed");
-    let committed = PathBuf::from(committed);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
-    fs::write(&committed, now.to_string()).map_err(|e| {
-        Error::Threads(format!(
-            "Couldn't tell other deltas of a change to {}: couldn't write {}: {e}",
-            path.display(),
-            committed.display()
-        ))
-    })
-}
-
-/// How often to look for commits to a database when [`POLL`].
+/// How often `threads listen` looks for commits to a database by other connections. SQLite tells
+/// no other process of a commit, and file events don't say when one can be seen: a commit writes
+/// to the `-wal` file before it can be seen, and nothing after. So, as SQLite's maintainers
+/// advise, delta keeps a connection open and reads `PRAGMA data_version`: this often in `threads
+/// listen`, and on each update in the TUI, whose main loop wakes every 100ms.
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Waits for another connection to commit to one of some databases.
 pub(crate) struct Commits {
     databases: Vec<Changes>,
-    /// File events in the databases' directories, unless [`POLL`].
-    events: Option<(
-        notify::RecommendedWatcher,
-        std::sync::mpsc::Receiver<notify::Result<notify::Event>>,
-    )>,
 }
 
 impl Commits {
@@ -347,51 +318,16 @@ impl Commits {
                 databases.push(Changes::new(path));
             }
         }
-        let events = if POLL {
-            None
-        } else {
-            use notify::Watcher;
-            let fail =
-                |e: notify::Error| Error::Threads(format!("Couldn't watch for commits: {e}"));
-            let (sender, receiver) = std::sync::mpsc::channel();
-            let mut watcher = notify::recommended_watcher(sender).map_err(fail)?;
-            for database in &databases {
-                let dir = database
-                    .path()
-                    .parent()
-                    .expect("a database is in a directory");
-                fs::create_dir_all(dir).map_err(|e| {
-                    Error::Threads(format!("Couldn't watch {}: {e}", dir.display()))
-                })?;
-                watcher
-                    .watch(dir, notify::RecursiveMode::NonRecursive)
-                    .map_err(fail)?;
-            }
-            Some((watcher, receiver))
-        };
         for database in &mut databases {
             database.changed()?;
         }
-        Ok(Self { databases, events })
+        Ok(Self { databases })
     }
 
     /// Wait until another connection commits to one of the databases.
     pub fn wait(&mut self) -> Res<()> {
         loop {
-            match &self.events {
-                None => std::thread::sleep(POLL_INTERVAL),
-                Some((_, events)) => match events.recv() {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(e)) => {
-                        return Err(Error::Threads(format!("Couldn't watch for commits: {e}")));
-                    }
-                    Err(_) => {
-                        return Err(Error::Threads(
-                            "Couldn't watch for commits: the watcher stopped".to_owned(),
-                        ));
-                    }
-                },
-            }
+            std::thread::sleep(POLL_INTERVAL);
             let mut changed = false;
             for database in &mut self.databases {
                 changed |= database.changed()?;
@@ -406,6 +342,8 @@ impl Commits {
 /// Notices commits to a database by other connections, in this process or another.
 pub(crate) struct Changes {
     path: PathBuf,
+    /// How long to wait to look while the database is busy.
+    busy_timeout: Duration,
     watching: Option<(Connection, i64)>,
 }
 
@@ -413,8 +351,23 @@ impl Changes {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
+            busy_timeout: BUSY_TIMEOUT,
             watching: None,
         }
+    }
+
+    /// Changes that are looked for without waiting, as by the TUI on each update: while the
+    /// database is busy, as while another delta recovers it after a crash, there is said to be no
+    /// change, and the next look looks again. What is committed before this returns is not a
+    /// change.
+    pub fn without_waiting(path: PathBuf) -> Res<Self> {
+        let mut changes = Self {
+            path,
+            busy_timeout: Duration::ZERO,
+            watching: None,
+        };
+        changes.changed()?;
+        Ok(changes)
     }
 
     pub fn path(&self) -> &Path {
@@ -425,31 +378,40 @@ impl Changes {
     /// come to exist. Opening the database here keeps it open, so that its `-wal` file isn't
     /// removed and created again as other connections close and open.
     pub fn changed(&mut self) -> Res<bool> {
-        let data_version = |connection: &Connection| {
-            connection
-                .pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))
-                .map_err(|e| sql_error(&self.path, e))
+        let path = &self.path;
+        let data_version = |connection: &Connection| match connection.pragma_query_value(
+            None,
+            "data_version",
+            |row| row.get::<_, i64>(0),
+        ) {
+            Ok(version) => Ok(Some(version)),
+            Err(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(None),
+            Err(e) => Err(sql_error(path, e)),
         };
         match &mut self.watching {
             Some((connection, last)) => {
-                let now = data_version(connection)?;
+                let Some(now) = data_version(connection)? else {
+                    return Ok(false);
+                };
                 let changed = now != *last;
                 *last = now;
                 Ok(changed)
             }
             None => {
-                if !self.path.exists() {
+                if !path.exists() {
                     return Ok(false);
                 }
                 let connection = Connection::open_with_flags(
-                    &self.path,
+                    path,
                     OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
                 )
-                .map_err(|e| sql_error(&self.path, e))?;
+                .map_err(|e| sql_error(path, e))?;
                 connection
-                    .busy_timeout(BUSY_TIMEOUT)
-                    .map_err(|e| sql_error(&self.path, e))?;
-                let now = data_version(&connection)?;
+                    .busy_timeout(self.busy_timeout)
+                    .map_err(|e| sql_error(path, e))?;
+                let Some(now) = data_version(&connection)? else {
+                    return Ok(false);
+                };
                 self.watching = Some((connection, now));
                 Ok(true)
             }
