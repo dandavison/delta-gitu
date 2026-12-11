@@ -382,3 +382,42 @@ fn workspace_threads_in_an_old_json_file_are_taken_into_a_new_database() {
     );
     assert!(json.exists(), "the JSON file is left as it was");
 }
+
+#[test]
+fn a_linked_worktrees_threads_in_an_old_json_file_are_taken_into_a_new_database() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    // Relative, as on Windows `ctx.dir` has a prefix git can't create directories under.
+    run(
+        &ctx.dir,
+        &["git", "worktree", "add", "../linked", "-b", "linked"],
+    );
+    let linked = ctx.dir.parent().unwrap().join("linked");
+    let mut stored: serde_json::Value = serde_json::from_str(&old_json("workspace.json")).unwrap();
+    stored["root"] = linked.canonicalize().unwrap().to_str().unwrap().into();
+    let json = old_workspace_json_path(&linked);
+    std::fs::create_dir_all(json.parent().unwrap()).unwrap();
+    std::fs::write(&json, stored.to_string()).unwrap();
+
+    let shown = review_cli(&linked, &["show", "--workspace"]);
+
+    assert!(
+        shown.contains("A workspace comment from the JSON days."),
+        "{shown}"
+    );
+}
+
+#[test]
+fn an_old_json_review_of_a_branch_into_itself_is_not_taken_in() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    let mut stored: serde_json::Value = serde_json::from_str(&old_json("review.json")).unwrap();
+    stored["base"] = "feature".into();
+    let dir = ctx.dir.join(".git/delta/review");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("feature...feature.json"), stored.to_string()).unwrap();
+
+    review_cli(&ctx.dir, &["show", "--workspace"]);
+
+    assert!(!review_recorded(&ctx.dir, "feature", "feature"));
+}

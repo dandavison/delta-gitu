@@ -4070,6 +4070,57 @@ impl Store {
     }
 }
 
+/// The JSON files in `dir` that delta stored reviews in before it used SQLite, which a
+/// repository's new database takes in: `<git common dir>/delta/review/<head>...<base>.json`.
+fn old_review_files(dir: &Path) -> Res<Vec<PathBuf>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => {
+            return Err(Error::LocalPr(format!(
+                "Couldn't read {}: {e}",
+                dir.display()
+            )));
+        }
+    };
+    let mut files = vec![];
+    for entry in entries {
+        let path = entry
+            .map_err(|e| Error::LocalPr(format!("Couldn't read {}: {e}", dir.display())))?
+            .path();
+        if path.extension().is_some_and(|ext| ext == "json") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// Whether there are old JSON files of reviews in `dir` for a new database to take in.
+pub(crate) fn old_reviews_exist(dir: &Path) -> Res<bool> {
+    Ok(!old_review_files(dir)?.is_empty())
+}
+
+/// Take into a new database the reviews in the old JSON files in `dir`, leaving the files as they
+/// are. A review of a branch into itself is left out: delta no longer reads one.
+pub(crate) fn take_in_old_reviews(tx: &Transaction, dir: &Path) -> Res<()> {
+    for path in old_review_files(dir)? {
+        let fail = |e: String| Error::LocalPr(format!("Couldn't take in {}: {e}", path.display()));
+        let text = fs::read_to_string(&path).map_err(|e| fail(e.to_string()))?;
+        let file: PrFile = serde_json::from_str(&text).map_err(|e| fail(e.to_string()))?;
+        if file.head == file.base {
+            continue;
+        }
+        let target = Target::Review {
+            head: &file.head,
+            base: &file.base,
+        };
+        let id = target.id_or_insert(tx).map_err(|e| fail(e.to_string()))?;
+        save_pr(tx, id, &file).map_err(|e| fail(e.to_string()))?;
+    }
+    Ok(())
+}
+
 /// What is recorded of the local PR `target`, into `file`, which says its head and base.
 fn load_pr(tx: &Transaction, target: i64, mut file: PrFile) -> rusqlite::Result<PrFile> {
     let mut statement = tx.prepare(

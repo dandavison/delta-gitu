@@ -98,6 +98,137 @@ pub(crate) fn store_path_for_root(root: &Path) -> PathBuf {
     location(root).0
 }
 
+/// The directory delta stored workspace threads in, as JSON files, before it used SQLite:
+/// `DELTA_THREADS_DIR`, or `$XDG_DATA_HOME/delta/threads`, or `~/.local/share/delta/threads`.
+fn old_threads_dir() -> PathBuf {
+    if let Some(dir) = env::var_os("DELTA_THREADS_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    db::data_dir().join("threads")
+}
+
+/// The JSON file delta stored the workspace threads of `root` in before it used SQLite: named by
+/// the root's directory name and a hash of its path.
+fn old_json_path(root: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let hash = Sha256::digest(canonical.to_string_lossy().as_bytes());
+    let hex: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let name: String = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("workspace")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let prefix = if name.is_empty() { "workspace" } else { &name };
+    old_threads_dir().join(format!("{prefix}-{hex}.json"))
+}
+
+/// The old JSON files of the workspace threads that belong in the database at `database`, with
+/// the target each belongs to there. For a repository's database, those of its worktrees; for the
+/// database for directories outside git, those of directories that are no worktree's root.
+fn old_json_files(database: &Path) -> Res<Vec<(PathBuf, Location)>> {
+    if database == db::directory_path() {
+        let dir = old_threads_dir();
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => {
+                return Err(Error::Threads(format!(
+                    "Couldn't read {}: {e}",
+                    dir.display()
+                )));
+            }
+        };
+        let mut files = vec![];
+        for entry in entries {
+            let path = entry
+                .map_err(|e| Error::Threads(format!("Couldn't read {}: {e}", dir.display())))?
+                .path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let file = read_old_json(&path)?;
+            if let (database, Location::Directory(dir)) = location(Path::new(&file.root))
+                && database == db::directory_path()
+            {
+                files.push((path, Location::Directory(dir)));
+            }
+        }
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        return Ok(files);
+    }
+    let common_dir = database
+        .parent()
+        .and_then(Path::parent)
+        .expect("a repository's database is in its git directory");
+    let Ok(repo) = Repository::open(common_dir) else {
+        return Ok(vec![]);
+    };
+    let mut roots = vec![];
+    if let Some(workdir) = repo.workdir() {
+        roots.push((workdir.to_path_buf(), String::new()));
+    }
+    let fail = |e: git2::Error| {
+        Error::Threads(format!(
+            "Couldn't list the worktrees of {}: {e}",
+            common_dir.display()
+        ))
+    };
+    for name in repo.worktrees().map_err(fail)?.iter().flatten() {
+        let worktree = repo.find_worktree(name).map_err(fail)?;
+        roots.push((worktree.path().to_path_buf(), name.to_owned()));
+    }
+    Ok(roots
+        .into_iter()
+        .map(|(root, worktree)| (old_json_path(&root), Location::Worktree(worktree)))
+        .filter(|(path, _)| path.exists())
+        .collect())
+}
+
+fn read_old_json(path: &Path) -> Res<WorkspaceFile> {
+    let text = fs::read_to_string(path)
+        .map_err(|e| Error::Threads(format!("Couldn't read {}: {e}", path.display())))?;
+    serde_json::from_str(&text)
+        .map_err(|e| Error::Threads(format!("Couldn't read {}: {e}", path.display())))
+}
+
+/// Whether there are old JSON files of workspace threads that belong in the database at
+/// `database`.
+pub(crate) fn old_json_exists(database: &Path) -> Res<bool> {
+    Ok(!old_json_files(database)?.is_empty())
+}
+
+/// Take into the new database that will be at `database` the workspace threads in the old JSON
+/// files that belong in it, leaving the files as they are.
+pub(crate) fn take_in_old_json(tx: &rusqlite::Transaction, database: &Path) -> Res<()> {
+    for (path, location) in old_json_files(database)? {
+        let file = read_old_json(&path)?;
+        let target = match &location {
+            Location::Worktree(worktree) => Target::Worktree(worktree),
+            Location::Directory(dir) => Target::Directory(dir),
+        };
+        let sql = |e| {
+            Error::Threads(format!(
+                "Couldn't take {} into {}: {e}",
+                path.display(),
+                database.display()
+            ))
+        };
+        let id = target.id_or_insert(tx).map_err(sql)?;
+        db::save_threads(tx, id, &file.threads).map_err(sql)?;
+        db::save_messages(tx, id, &file.messages).map_err(sql)?;
+    }
+    Ok(())
+}
+
 /// What is recorded of the workspace threads of `root`, as JSON.
 #[cfg(test)]
 pub(crate) fn recorded_json(root: &Path) -> serde_json::Value {

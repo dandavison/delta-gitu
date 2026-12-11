@@ -86,9 +86,10 @@ impl Db {
         Self::init(connection, path, MIGRATIONS)
     }
 
-    /// Open the database at `path`, if there is one, and migrate it.
+    /// Open the database at `path`, if there is one, or if there are old JSON files for a new
+    /// one to take in, and migrate it.
     pub fn open_existing(path: &Path) -> Res<Option<Self>> {
-        if !path.exists() {
+        if !path.exists() && !old_json_exists(path)? {
             return Ok(None);
         }
         Self::open(path).map(Some)
@@ -141,9 +142,23 @@ impl Drop for Db {
     }
 }
 
-/// Create the database at `path`, migrated and in WAL mode, unless another delta creates it
-/// first. It is made beside `path` and then linked there, so that no other delta can open it
-/// before it is whole: a database is made WAL only when no other connection has it open.
+/// Whether there are JSON files of threads, as delta stored them before it used SQLite, for a new
+/// database at `path` to take in.
+fn old_json_exists(path: &Path) -> Res<bool> {
+    Ok(crate::pr::local::old_reviews_exist(&old_reviews_dir(path))?
+        || super::workspace::old_json_exists(path)?)
+}
+
+/// Where delta stored a repository's reviews as JSON files before it used SQLite, beside the
+/// repository's database at `path`.
+fn old_reviews_dir(path: &Path) -> PathBuf {
+    path.with_file_name("review")
+}
+
+/// Create the database at `path`, migrated and in WAL mode, with what is in the JSON files delta
+/// stored threads in before it used SQLite, unless another delta creates it first. It is made
+/// beside `path` and then linked there, so that no other delta can open it before it is whole: a
+/// database is made WAL only when no other connection has it open.
 fn create(path: &Path, migrations: &[&str]) -> Res<()> {
     static CREATED: AtomicU64 = AtomicU64::new(0);
     let dir = path.parent().expect("a database is in a directory");
@@ -154,10 +169,23 @@ fn create(path: &Path, migrations: &[&str]) -> Res<()> {
         std::process::id(),
         CREATED.fetch_add(1, Ordering::Relaxed)
     ));
-    {
+    let made = (|| {
         let mut connection = Connection::open(&partial).map_err(|e| sql_error(&partial, e))?;
         use_wal(&connection, &partial)?;
         migrate(&mut connection, &partial, migrations)?;
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .map_err(|e| sql_error(&partial, e))?;
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| sql_error(&partial, e))?;
+        crate::pr::local::take_in_old_reviews(&tx, &old_reviews_dir(path))?;
+        super::workspace::take_in_old_json(&tx, path)?;
+        tx.commit().map_err(|e| sql_error(&partial, e))
+    })();
+    if let Err(e) = made {
+        let _ = fs::remove_file(&partial);
+        return Err(e);
     }
     let linked = match fs::hard_link(&partial, path) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
