@@ -8,3 +8,5 @@ src/pr/agent_instructions.md text eol=lf
 
 # A database stores its tables' SQL as the migrations have it, which must be the same on Windows.
 src/threads/migrations/** text eol=lf
+# Compared byte for byte with the schema a new database has.
+src/threads/schema.sql text eol=lf

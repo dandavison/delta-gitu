@@ -9,6 +9,10 @@ test:
 test-depend:
 	cargo install cargo-insta || true
 
+# Writes src/threads/schema.sql: the schema the migrations in src/threads/migrations/ make.
+db-schema:
+	DELTA_WRITE_SCHEMA=1 cargo test --lib -- --exact threads::db::tests::the_schema_file_is_the_schema_the_migrations_make
+
 # Records each difftastic fixture's difft.json as the difftastic on PATH prints it.
 record-difftastic-fixtures:
 	for dir in src/tests/fixtures/difftastic/*/; do \
