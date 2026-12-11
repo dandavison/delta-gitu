@@ -63,9 +63,15 @@ impl FileWatcher {
             if let Err(e) = database.changed() {
                 return report(&errors_w, format!("File watcher stopped: {e}"));
             }
+            let (on_events, polled) = if db::POLL {
+                (None, Some(database))
+            } else {
+                (Some(database), None)
+            };
             match watch(
                 &git_dir,
                 &workdir,
+                on_events,
                 pending_updates_w,
                 pending_thread_updates_w.clone(),
                 Arc::clone(&errors_w),
@@ -74,13 +80,15 @@ impl FileWatcher {
                 Ok(()) => watching_w.store(true, Ordering::Relaxed),
                 Err(e) => return report(&errors_w, format!("File watcher stopped: {e}")),
             }
-            poll(
-                database,
-                &pending_thread_updates_w,
-                &errors_w,
-                &seen_w,
-                &stop_w,
-            );
+            if let Some(database) = polled {
+                poll(
+                    database,
+                    &pending_thread_updates_w,
+                    &errors_w,
+                    &seen_w,
+                    &stop_w,
+                );
+            }
         });
 
         Ok(Self {
@@ -117,22 +125,31 @@ impl FileWatcher {
             if let Err(e) = database.changed() {
                 return report(&errors_w, format!("File watcher stopped: {e}"));
             }
+            let (on_events, polled) = if db::POLL {
+                (None, Some(database))
+            } else {
+                (Some(database), None)
+            };
             match watch_file(
                 &file,
+                on_events,
                 pending_updates_w,
+                pending_thread_updates_w.clone(),
                 Arc::clone(&errors_w),
                 Arc::clone(&seen_w),
             ) {
                 Ok(()) => watching_w.store(true, Ordering::Relaxed),
                 Err(e) => return report(&errors_w, format!("File watcher stopped: {e}")),
             }
-            poll(
-                database,
-                &pending_thread_updates_w,
-                &errors_w,
-                &seen_w,
-                &stop_w,
-            );
+            if let Some(database) = polled {
+                poll(
+                    database,
+                    &pending_thread_updates_w,
+                    &errors_w,
+                    &seen_w,
+                    &stop_w,
+                );
+            }
         });
 
         Ok(Self {
@@ -191,8 +208,8 @@ fn report(errors: &Mutex<Vec<String>>, error: String) {
         .push(error);
 }
 
-/// Look for commits to `database` by other connections until `stop` is set, and take each as a
-/// reason to redraw threads.
+/// Look for commits to `database` by other connections every [`db::POLL_INTERVAL`] until `stop`
+/// is set, and take each as a reason to redraw threads.
 fn poll(
     mut database: Changes,
     pending_thread_updates_w: &AtomicBool,
@@ -216,9 +233,12 @@ fn poll(
     }
 }
 
+/// Watch the repository's files, and, given `database`, look for commits to it by other
+/// connections on file events in its directory.
 fn watch(
     git_dir: &Path,
     workdir: &Path,
+    mut database: Option<Changes>,
     pending_updates_w: Arc<AtomicBool>,
     pending_thread_updates_w: Arc<AtomicBool>,
     errors: Arc<Mutex<Vec<String>>>,
@@ -263,6 +283,20 @@ fn watch(
                 break;
             }
             if git_dirs.is_delta(&path) {
+                if let Some(database) = &mut database {
+                    match database.changed() {
+                        Ok(false) => {}
+                        Ok(true) => {
+                            log::info!("Threads changed: {:?} ({:?})", path, event.kind);
+                            seen.lock()
+                                .expect("no watcher thread panics holding it")
+                                .push(path);
+                            pending_thread_updates_w.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                        Err(e) => report(&errors, format!("File watcher error: {e}")),
+                    }
+                }
                 continue;
             }
             let relevant = match git_dirs.is_relevant(&path) {
@@ -316,9 +350,13 @@ fn watch(
     Ok(())
 }
 
+/// Watch `file`, and, given `database`, look for commits to it by other connections on file
+/// events in its directory.
 fn watch_file(
     file: &Path,
+    mut database: Option<Changes>,
     pending_updates_w: Arc<AtomicBool>,
+    pending_thread_updates_w: Arc<AtomicBool>,
     errors: Arc<Mutex<Vec<String>>>,
     seen: Arc<Mutex<Vec<PathBuf>>>,
 ) -> Res<()> {
@@ -327,7 +365,15 @@ fn watch_file(
     let file_target = file_dir
         .as_ref()
         .and_then(|d| file.file_name().map(|n| d.join(n)));
+    let database_dir = database
+        .as_ref()
+        .and_then(|d| d.path().parent())
+        .map(|dir| {
+            let _ = std::fs::create_dir_all(dir);
+            canonical(dir)
+        });
 
+    let in_database_dir = database_dir.clone();
     let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
         let event = match res {
             Ok(event) => event,
@@ -350,15 +396,39 @@ fn watch_file(
                 pending_updates_w.store(true, Ordering::Relaxed);
                 break;
             }
+            if let Some(database) = &mut database
+                && path.parent() == in_database_dir.as_deref()
+            {
+                match database.changed() {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        seen.lock()
+                            .expect("no watcher thread panics holding it")
+                            .push(path);
+                        pending_thread_updates_w.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    Err(e) => report(&errors, format!("File watcher error: {e}")),
+                }
+            }
         }
     })
     .map_err(Error::FileWatcher)?;
 
+    let mut paths = watcher.paths_mut();
     if let Some(dir) = &file_dir {
-        watcher
-            .watch(dir, RecursiveMode::NonRecursive)
+        paths
+            .add(dir, RecursiveMode::NonRecursive)
             .map_err(Error::FileWatcher)?;
     }
+    if let Some(dir) = &database_dir
+        && file_dir.as_ref() != Some(dir)
+    {
+        paths
+            .add(dir, RecursiveMode::NonRecursive)
+            .map_err(Error::FileWatcher)?;
+    }
+    paths.commit().map_err(Error::FileWatcher)?;
     std::mem::forget(watcher);
     Ok(())
 }

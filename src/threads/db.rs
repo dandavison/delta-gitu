@@ -268,10 +268,89 @@ pub(crate) fn sql_error(path: &Path, e: rusqlite::Error) -> Error {
     Error::Threads(format!("Couldn't use {}: {e}", path.display()))
 }
 
-/// How often to look for commits to a database by other connections. File events don't tell of
-/// them reliably: on Windows a write to a file that stays open, as the `-wal` file does, may be
-/// reported late or not at all.
+/// Whether to look for commits to a database by other connections every [`POLL_INTERVAL`]
+/// rather than on file events in its directory. On Windows a write to a file that stays open, as
+/// the `-wal` file does, may be reported late or not at all.
+pub(crate) const POLL: bool = cfg!(windows);
+
+/// How often to look for commits to a database when [`POLL`].
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Waits for another connection to commit to one of some databases.
+pub(crate) struct Commits {
+    databases: Vec<Changes>,
+    /// File events in the databases' directories, unless [`POLL`].
+    events: Option<(
+        notify::RecommendedWatcher,
+        std::sync::mpsc::Receiver<notify::Result<notify::Event>>,
+    )>,
+}
+
+impl Commits {
+    /// Wait for commits to the databases at `paths`, which need not exist yet. What is committed
+    /// before this returns is not waited for.
+    pub fn new(paths: impl IntoIterator<Item = PathBuf>) -> Res<Self> {
+        let mut databases: Vec<Changes> = vec![];
+        for path in paths {
+            if !databases.iter().any(|d| d.path() == path) {
+                databases.push(Changes::new(path));
+            }
+        }
+        let events = if POLL {
+            None
+        } else {
+            use notify::Watcher;
+            let fail =
+                |e: notify::Error| Error::Threads(format!("Couldn't watch for commits: {e}"));
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let mut watcher = notify::recommended_watcher(sender).map_err(fail)?;
+            for database in &databases {
+                let dir = database
+                    .path()
+                    .parent()
+                    .expect("a database is in a directory");
+                fs::create_dir_all(dir).map_err(|e| {
+                    Error::Threads(format!("Couldn't watch {}: {e}", dir.display()))
+                })?;
+                watcher
+                    .watch(dir, notify::RecursiveMode::NonRecursive)
+                    .map_err(fail)?;
+            }
+            Some((watcher, receiver))
+        };
+        for database in &mut databases {
+            database.changed()?;
+        }
+        Ok(Self { databases, events })
+    }
+
+    /// Wait until another connection commits to one of the databases.
+    pub fn wait(&mut self) -> Res<()> {
+        loop {
+            match &self.events {
+                None => std::thread::sleep(POLL_INTERVAL),
+                Some((_, events)) => match events.recv() {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => {
+                        return Err(Error::Threads(format!("Couldn't watch for commits: {e}")));
+                    }
+                    Err(_) => {
+                        return Err(Error::Threads(
+                            "Couldn't watch for commits: the watcher stopped".to_owned(),
+                        ));
+                    }
+                },
+            }
+            let mut changed = false;
+            for database in &mut self.databases {
+                changed |= database.changed()?;
+            }
+            if changed {
+                return Ok(());
+            }
+        }
+    }
+}
 
 /// Notices commits to a database by other connections, in this process or another.
 pub(crate) struct Changes {
@@ -701,6 +780,38 @@ mod tests {
                 .join(format!("src/tests/fixtures/schema/v{version}.sql"));
             assert!(fixture.exists(), "no fixture {}", fixture.display());
         }
+    }
+
+    #[test]
+    fn waiting_for_commits_wakes_for_another_connections_commit_and_not_its_reads() {
+        let dir = temp_dir::TempDir::new().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        drop(Db::open(&path).unwrap());
+        let mut commits = Commits::new([path.clone()]).unwrap();
+        let waiting = std::thread::spawn(move || commits.wait());
+
+        for _ in 0..5 {
+            Db::open(&path)
+                .unwrap()
+                .read(|tx| Ok(Target::Directory("/a").id(tx).unwrap()))
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(!waiting.is_finished(), "woke without a commit");
+
+        Db::open(&path)
+            .unwrap()
+            .write(|tx| Ok(Target::Directory("/a").id_or_insert(tx).unwrap()))
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !waiting.is_finished() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "didn't wake for a commit"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        waiting.join().unwrap().unwrap();
     }
 
     #[test]

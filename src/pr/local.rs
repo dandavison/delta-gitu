@@ -3653,23 +3653,14 @@ impl ListenTarget {
     }
 }
 
-/// Wait for undelivered messages matching `agent` in any of `targets`, looking for commits to
-/// each target's database.
+/// Wait for undelivered messages matching `agent` in any of `targets`, waking when another
+/// delta commits to one of their databases.
 pub(crate) fn wait_for_messages(
     targets: &[ListenTarget],
     agent: Option<&str>,
 ) -> Res<Vec<(usize, ListenedMessage)>> {
-    let mut databases: Vec<db::Changes> = vec![];
-    for target in targets {
-        let path = target.database();
-        if !databases.iter().any(|d| d.path() == path) {
-            databases.push(db::Changes::new(path.to_owned()));
-        }
-    }
-    // Before looking, so that a message sent after looking is a change.
-    for database in &mut databases {
-        database.changed()?;
-    }
+    // Before looking, so that a message sent after looking is waited for.
+    let mut commits = db::Commits::new(targets.iter().map(|t| t.database().to_owned()))?;
     loop {
         let mut messages = vec![];
         for (i, target) in targets.iter().enumerate() {
@@ -3678,17 +3669,7 @@ pub(crate) fn wait_for_messages(
         if !messages.is_empty() {
             return Ok(messages);
         }
-        // Until another delta commits to one of the databases.
-        loop {
-            std::thread::sleep(db::POLL_INTERVAL);
-            let mut changed = false;
-            for database in &mut databases {
-                changed |= database.changed()?;
-            }
-            if changed {
-                break;
-            }
-        }
+        commits.wait()?;
     }
 }
 
