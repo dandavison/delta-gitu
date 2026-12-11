@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Fails if a file in one of the directories below has been changed, renamed or removed since the
+# commit that added it, in a commit or in the working tree. They hold the threads database's
+# migrations and the fixtures of each schema version, which every later delta must migrate and
+# read as they are: a schema change is a new migration, with new fixtures.
+#
+# A mistake in a file not yet merged is fixed by folding the fix into the commit that added it.
+set -euo pipefail
+
+dirs=(
+    src/threads/migrations
+    src/tests/fixtures/schema
+    src/tests/fixtures/user-data
+    src/tests/fixtures/json
+)
+
+cd "$(git rev-parse --show-toplevel)"
+
+if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+    echo "check-append-only: a shallow clone lacks the history it checks; fetch the whole of it" >&2
+    exit 1
+fi
+
+failed=0
+
+changed=$(git status --porcelain -- "${dirs[@]}" | grep -v '^??' || true)
+if [ -n "$changed" ]; then
+    echo "check-append-only: changed in the working tree, though files here are only ever added:" >&2
+    echo "$changed" >&2
+    failed=1
+fi
+
+committed=$(git log --format='%h %s' --name-status --diff-filter=MDR -- "${dirs[@]}")
+if [ -n "$committed" ]; then
+    echo "check-append-only: changed by commits after the commit that added them:" >&2
+    echo "$committed" >&2
+    failed=1
+fi
+
+exit $failed

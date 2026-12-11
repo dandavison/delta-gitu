@@ -1,6 +1,7 @@
 .PHONY: *
 
 test:
+	scripts/check-append-only
 	cargo insta test --unreferenced reject
 	cargo bench --no-run
 	cargo clippy -- -Dwarnings
