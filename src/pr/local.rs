@@ -1569,9 +1569,6 @@ impl LocalBackend {
         })
     }
 
-    /// The local PR as JSON, for `delta tui review show --format json`: its reviews, each with
-    /// its author and state (draft, pending, submitted or dismissed), and its threads, each with
-    /// its file, side, line now (`null` once it has gone), and comments.
     /// Import structured threads (e.g. exported from Notion) as local-only threads. Re-importing
     /// with the same thread and comment ids updates existing threads without duplicating them.
     pub fn import(&self, payload: ImportPayload, default_path: Option<&str>) -> Res<usize> {
@@ -1585,6 +1582,10 @@ impl LocalBackend {
         Ok(count)
     }
 
+    /// The local PR as JSON, for tests: its reviews, each with its author and state (draft,
+    /// pending, submitted or dismissed), and its threads, each with its file, side, line now
+    /// (`null` once it has gone), and comments.
+    #[cfg(test)]
     pub fn json(&self) -> Res<serde_json::Value> {
         let file = self.store.read()?;
         // Each thread's line, and first line if it is on several.
@@ -3930,6 +3931,7 @@ enum ReviewState {
 }
 
 impl ReviewState {
+    #[cfg(test)]
     fn name(self) -> &'static str {
         match self {
             ReviewState::Draft => "draft",

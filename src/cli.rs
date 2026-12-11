@@ -156,19 +156,12 @@ pub enum DiagramFormat {
     D2,
 }
 
-/// How `delta tui review show` prints a review.
-#[derive(Clone, Copy, Debug, clap::ValueEnum)]
-pub enum ShowFormat {
-    Markdown,
-    Json,
-}
-
 #[derive(Debug, Subcommand)]
 pub enum ThreadsCommand {
     /// Edit a comment, with its new text read from stdin: a local comment, or your own comment in
     /// a review on GitHub, which is edited there and fetched again.
     Edit {
-        /// The comment's id, as `delta tui threads show --format json` prints it.
+        /// The comment's id, as `delta tui threads show` prints it.
         comment: String,
         /// Change it although it is in a submitted review on GitHub, which others see.
         #[clap(long)]
@@ -187,7 +180,7 @@ pub enum ThreadsCommand {
     /// Delete a local comment, or your own reply in a review on GitHub. A thread's first comment
     /// can't be deleted while the thread has replies.
     Delete {
-        /// The comment's id, as `delta tui threads show --format json` prints it.
+        /// The comment's id, as `delta tui threads show` prints it.
         comment: String,
         /// Delete it although it is in a submitted review on GitHub, which others see.
         #[clap(long)]
@@ -203,11 +196,9 @@ pub enum ThreadsCommand {
         #[clap(long)]
         base: Option<String>,
     },
-    /// Print threads as markdown (or JSON): each thread's file and line, the lines it is on, and
-    /// its comments.
+    /// Print threads as markdown: each thread's file and line, the lines it is on, and its
+    /// comments, with their ids.
     Show {
-        #[clap(long, value_enum, default_value_t = ShowFormat::Markdown)]
-        format: ShowFormat,
         /// Target the current git worktree's workspace threads.
         #[clap(long, conflicts_with_all = ["root", "head", "base"])]
         workspace: bool,
@@ -379,7 +370,7 @@ pub enum ReviewCommand {
     /// Move a local comment to local-only, which sync never posts, or to your draft review, which
     /// sync posts to GitHub.
     Move {
-        /// The comment's id, as `delta tui threads show --format json` prints it.
+        /// The comment's id, as `delta tui threads show` prints it.
         comment: String,
         /// Move it to local-only.
         #[clap(long, conflicts_with = "draft", required_unless_present = "draft")]
@@ -440,8 +431,6 @@ pub enum WalkthroughCommand {
     },
     /// Print the PR's walkthrough chapters.
     Show {
-        #[clap(long, value_enum, default_value_t = ShowFormat::Markdown)]
-        format: ShowFormat,
         #[clap(long)]
         head: Option<String>,
         #[clap(long)]

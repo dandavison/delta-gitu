@@ -8,7 +8,7 @@ expression: "review_cli(&ctx.dir, &[\"show\", \"--head\", \"feature\", \"--base\
 
 Thread id: f173252525de
 
-**CI** (local-only, 2026-12-10 20:36)
+**CI** (local-only, 2026-12-10 20:36, id 3a507b7767d3)
 
 On the whole review.
 
@@ -20,7 +20,7 @@ Thread id: c0ffee000002
 > The PR description.
 ````
 
-**CI** (local-only, 2026-12-10 11:00)
+**CI** (local-only, 2026-12-10 11:00, id c0ffee000003)
 
 On the description.
 
@@ -28,7 +28,7 @@ On the description.
 
 Thread id: c0ffee000004
 
-**CI** (local-only, 2026-12-10 11:30)
+**CI** (local-only, 2026-12-10 11:30, id c0ffee000005)
 
 On the walkthrough.
 
@@ -36,7 +36,7 @@ On the walkthrough.
 
 Thread id: 6c4d376c4f72
 
-**CI** (draft, 2026-12-10 20:36)
+**CI** (draft, 2026-12-10 20:36, id 0a416b2d9df6)
 
 On a whole file.
 
@@ -50,15 +50,15 @@ Thread id: c00342ce6fb1
   keep
 ````
 
-**CI** (draft, 2026-12-10 20:36)
+**CI** (draft, 2026-12-10 20:36, id c796fd83d50f)
 
 A draft comment on a line.
 
-**bot** (local-only, 2026-12-10 20:36)
+**bot** (local-only, 2026-12-10 20:36, id 7d7a79dcda57)
 
 An agent's local-only reply.
 
-**bot** (local-only, unfinished, 2026-12-10 20:36)
+**bot** (local-only, unfinished, 2026-12-10 20:36, id 03364751ac46)
 
 An agent's progress.
 
@@ -72,7 +72,7 @@ Thread id: 8903629762c4
   keep
 ````
 
-**CI** (draft, 2026-12-10 20:36)
+**CI** (draft, 2026-12-10 20:36, id 18df1e193a05)
 
 On an old line.
 
@@ -86,10 +86,10 @@ Thread id: PRRC_kwDOAAAC, resolved
 > keep
 ````
 
-**colleague** (2026-12-10 09:00)
+**colleague** (submitted, 2026-12-10 09:00, id PRRC_kwDOAAAC)
 
 Why three lines?
 
-**CI** (draft, 2026-12-10 10:00)
+**CI** (draft, 2026-12-10 10:00, id c0ffee000001)
 
 A draft reply that a sync began posting.

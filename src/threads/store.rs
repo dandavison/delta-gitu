@@ -626,10 +626,16 @@ pub(crate) fn threads_markdown(mut threads: Vec<MarkdownThread>) -> String {
             out += "````\n";
         }
         for comment in &thread.comments {
-            let bucket = match (comment.draft, comment.local_only) {
-                (true, _) => "draft, ",
-                (_, true) => "local-only, ",
-                _ => "",
+            let bucket = if comment.draft {
+                "draft, "
+            } else if comment.local_only {
+                "local-only, "
+            } else if comment.pending {
+                "pending, "
+            } else if comment.submitted {
+                "submitted, "
+            } else {
+                ""
             };
             let unfinished = if comment.unfinished {
                 "unfinished, "
@@ -638,8 +644,9 @@ pub(crate) fn threads_markdown(mut threads: Vec<MarkdownThread>) -> String {
             };
             let time = comment.created_at.format("%Y-%m-%d %H:%M");
             out += &format!(
-                "\n**{}** ({bucket}{unfinished}{time})\n\n{}\n",
+                "\n**{}** ({bucket}{unfinished}{time}, id {})\n\n{}\n",
                 comment.agent.as_ref().unwrap_or(&comment.author),
+                comment.id,
                 comment.body.trim_end()
             );
         }

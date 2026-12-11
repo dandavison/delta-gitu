@@ -8,7 +8,7 @@ expression: "review_cli(&ctx.dir, &[\"show\", \"--workspace\"])"
 
 Thread id: 00237fff097e
 
-**CI** (local-only, 2026-12-10 20:36)
+**CI** (local-only, 2026-12-10 20:36, id 5a5851ab4a3b)
 
 On a commit.
 
@@ -22,6 +22,6 @@ Thread id: 99501494e3f5
   keep
 ````
 
-**CI** (local-only, 2026-12-10 20:36)
+**CI** (local-only, 2026-12-10 20:36, id ab37faa76b35)
 
 On a working-tree line.

@@ -16,6 +16,14 @@ fn review_cli(
     review_cli_with_github(dir, args, input, Arc::new(github))
 }
 
+/// The current branch's PR's walkthrough chapters in `dir`, as JSON.
+fn walkthroughs_json(dir: &std::path::Path) -> serde_json::Value {
+    let github = FakeGitHub::new("", "");
+    *github.has_pr.borrow_mut() = false;
+    crate::pr::cli::walkthroughs_json(git2::Repository::open(dir).unwrap(), Arc::new(github))
+        .unwrap()
+}
+
 fn review_cli_with_github(
     dir: &std::path::Path,
     args: &[&str],
@@ -94,8 +102,7 @@ fn walkthrough_set_validates_and_stores_a_full_pr_chapter() {
     assert!(shown.contains("Add added.txt"), "{shown}");
     assert!(shown.contains("Update lines.txt"), "{shown}");
 
-    let json = review_cli(&ctx.dir, &["walkthrough", "show", "--format", "json"], "").unwrap();
-    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let parsed = walkthroughs_json(&ctx.dir);
     assert_eq!(parsed.as_array().unwrap().len(), 1);
     assert_eq!(parsed[0]["agent"], "claude");
     assert_eq!(parsed[0]["steps"].as_array().unwrap().len(), 2);
@@ -193,8 +200,7 @@ fn walkthrough_set_from_chains_a_second_chapter() {
     .unwrap();
     assert!(out.contains("chapter 2"), "{out}");
 
-    let json = review_cli(&ctx.dir, &["walkthrough", "show", "--format", "json"], "").unwrap();
-    let chapters: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let chapters = walkthroughs_json(&ctx.dir);
     assert_eq!(chapters.as_array().unwrap().len(), 2);
     // Chapter 2 starts where Chapter 1 ended.
     assert_eq!(chapters[1]["from_oid"], chapters[0]["to_oid"]);
@@ -226,8 +232,7 @@ fn walkthrough_set_refuses_duplicate_range_without_replace() {
     assert!(err.contains("walkthrough clear"), "{err}");
     assert!(err.contains("--replace"), "{err}");
 
-    let json = review_cli(&ctx.dir, &["walkthrough", "show", "--format", "json"], "").unwrap();
-    let chapters: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let chapters = walkthroughs_json(&ctx.dir);
     assert_eq!(chapters.as_array().unwrap().len(), 1);
     assert_eq!(chapters[0]["summary"], "First draft.");
 }
@@ -252,8 +257,7 @@ fn walkthrough_set_with_replace_updates_existing_chapter_for_same_range() {
     review_cli(&ctx.dir, &["walkthrough", "set"], first).unwrap();
     review_cli(&ctx.dir, &["walkthrough", "set", "--replace"], revised).unwrap();
 
-    let json = review_cli(&ctx.dir, &["walkthrough", "show", "--format", "json"], "").unwrap();
-    let chapters: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let chapters = walkthroughs_json(&ctx.dir);
     assert_eq!(chapters.as_array().unwrap().len(), 1);
     assert_eq!(chapters[0]["summary"], "Revised draft.");
 }
@@ -289,8 +293,7 @@ fn walkthrough_set_refuses_overlapping_range_after_new_commit() {
     assert!(err.contains(&format!("--from {c1_short}")), "{err}");
     assert!(err.contains("walkthrough clear"), "{err}");
 
-    let json = review_cli(&ctx.dir, &["walkthrough", "show", "--format", "json"], "").unwrap();
-    let chapters: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let chapters = walkthroughs_json(&ctx.dir);
     assert_eq!(chapters.as_array().unwrap().len(), 1);
 }
 
@@ -374,8 +377,7 @@ fn walkthrough_clear_removes_chapters() {
     review_cli(&ctx.dir, &["walkthrough", "set"], manifest).unwrap();
     review_cli(&ctx.dir, &["walkthrough", "clear"], "").unwrap();
 
-    let json = review_cli(&ctx.dir, &["walkthrough", "show", "--format", "json"], "").unwrap();
-    let chapters: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let chapters = walkthroughs_json(&ctx.dir);
     assert_eq!(chapters.as_array().unwrap().len(), 0);
 }
 
@@ -1070,8 +1072,7 @@ fn commenting_on_walkthrough_chapter_and_step_interacts_with_agent() {
     assert!(shown.contains("Nice overview!"), "{shown}");
 
     // Reply via `threads reply --local` and verify it renders in the walkthrough.
-    let json = review_cli(&ctx.dir, &["show", "--format", "json"], "").unwrap();
-    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let parsed = local_pr::show_json(&ctx.dir, &[]);
     let step_thread_id = parsed["threads"]
         .as_array()
         .unwrap()
@@ -1156,8 +1157,7 @@ fn split_file_in_walkthrough_shows_comment_count_only_on_span_holding_the_commen
         "Comment on line 10\n",
     )
     .unwrap();
-    let json = review_cli(&ctx.dir, &["show", "--format", "json"], "").unwrap();
-    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let parsed = local_pr::show_json(&ctx.dir, &[]);
     let tid = parsed["threads"][0]["id"].as_str().unwrap().to_owned();
     review_cli(&ctx.dir, &["reply", &tid, "--local"], "Reply on line 10\n").unwrap();
 
@@ -1220,10 +1220,7 @@ fn updating_walkthrough_preserves_chapter_id_and_walkthrough_comments() {
         ]
     }"#;
     review_cli(&ctx.dir, &["walkthrough", "set"], manifest_v1).unwrap();
-    let v1_json: serde_json::Value = serde_json::from_str(
-        &review_cli(&ctx.dir, &["walkthrough", "show", "--format", "json"], "").unwrap(),
-    )
-    .unwrap();
+    let v1_json = walkthroughs_json(&ctx.dir);
     let v1_id = v1_json[0]["id"].as_str().unwrap().to_owned();
 
     let mut app = local_pr::init_app(&mut ctx);
@@ -1250,10 +1247,7 @@ fn updating_walkthrough_preserves_chapter_id_and_walkthrough_comments() {
         ]
     }"#;
     review_cli(&ctx.dir, &["walkthrough", "set", "--replace"], manifest_v2).unwrap();
-    let v2_json: serde_json::Value = serde_json::from_str(
-        &review_cli(&ctx.dir, &["walkthrough", "show", "--format", "json"], "").unwrap(),
-    )
-    .unwrap();
+    let v2_json = walkthroughs_json(&ctx.dir);
     let v2_id = v2_json[0]["id"].as_str().unwrap().to_owned();
     assert_eq!(v1_id, v2_id, "replacing a chapter should preserve its id");
 

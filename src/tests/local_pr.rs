@@ -527,6 +527,14 @@ pub(super) fn review_cli_with_input(
     review_cli_with_github(dir, args, input, Arc::new(github))
 }
 
+/// What `threads show <args>` shows in `dir`, as JSON, with a GitHub on which the branch has no
+/// PR.
+pub(super) fn show_json(dir: &std::path::Path, args: &[&str]) -> serde_json::Value {
+    let github = FakeGitHub::new("", "");
+    *github.has_pr.borrow_mut() = false;
+    crate::pr::cli::threads_json(args, git2::Repository::open(dir).ok(), Arc::new(github)).unwrap()
+}
+
 /// What `gitu threads/pr <args>` prints, run in `dir` with `input` on stdin and `github` as GitHub.
 fn review_cli_with_github(
     dir: &std::path::Path,
@@ -746,8 +754,7 @@ fn review_progress_adds_an_unfinished_local_only_comment_and_replaces_its_text()
         markdown.contains("**claude** (local-only, unfinished, "),
         "{markdown}"
     );
-    let json = review_cli(&ctx.dir, &["show", "--format", "json"]);
-    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let json = show_json(&ctx.dir, &[]);
     assert_eq!(
         json["threads"][0]["comments"][1]["unfinished"], true,
         "{json}"
@@ -1915,9 +1922,12 @@ fn a_local_only_comment_is_never_posted() {
         stored_comment(&ctx, "just between us")["review"],
         serde_json::Value::Null
     );
-    let show = &["show", "--format", "json"];
-    let json = review_cli_with_github(&ctx.dir, show, "", Arc::clone(&github)).unwrap();
-    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let json = crate::pr::cli::threads_json(
+        &[],
+        git2::Repository::open(&ctx.dir).ok(),
+        Arc::clone(&github) as Arc<dyn GitHub>,
+    )
+    .unwrap();
     let comment = &json["threads"][0]["comments"][0];
     assert_eq!(comment["local_only"], true, "{json}");
 }

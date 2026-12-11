@@ -1148,7 +1148,8 @@ impl WorkspaceThreads {
         Ok(out)
     }
 
-    /// All threads as JSON, for `delta tui threads show --format json`.
+    /// All threads as JSON, for tests.
+    #[cfg(test)]
     pub fn json(&self) -> Res<serde_json::Value> {
         let file = self.read_file()?;
         let threads = self.threads()?;
