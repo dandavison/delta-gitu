@@ -5611,3 +5611,94 @@ fn an_agents_answer_to_a_message_about_the_whole_review_shows_at_the_bottom() {
     let screen = ctx.redact_buffer();
     assert!(!screen.contains("Hello there"), "{screen}");
 }
+
+/// `threads show` gives each comment's id, which `threads edit`, `threads delete` and
+/// `review move` take.
+#[test]
+fn threads_show_gives_each_comments_id() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    review_cli_with_input(
+        &ctx.dir,
+        &["comment", "--path", "lines.txt", "--line", "2"],
+        "hello",
+    )
+    .unwrap();
+    review_cli_with_input(
+        &ctx.dir,
+        &[
+            "comment",
+            "--workspace",
+            "--path",
+            "lines.txt",
+            "--line",
+            "1",
+        ],
+        "on the worktree",
+    )
+    .unwrap();
+    let review = review_file(&ctx)["threads"][0]["comments"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let workspace = super::storage::workspace_store(&ctx.dir)["threads"][0]["comments"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let shown = review_cli(&ctx.dir, &["show"]);
+    let shown_workspace = review_cli(&ctx.dir, &["show", "--workspace"]);
+
+    assert!(shown.contains(&format!(", id {review})")), "{shown}");
+    assert!(
+        shown_workspace.contains(&format!(", id {workspace})")),
+        "{shown_workspace}"
+    );
+}
+
+/// `threads show` says which comments are in a review on GitHub, which only GitHub changes.
+#[test]
+fn threads_show_says_which_comments_are_in_a_review_on_github() {
+    let mut ctx = setup_clone!();
+    setup(&mut ctx);
+    for body in ["in a pending review", "in a submitted review"] {
+        review_cli_with_input(
+            &ctx.dir,
+            &["comment", "--path", "lines.txt", "--line", "2"],
+            body,
+        )
+        .unwrap();
+    }
+    let mut file = review_file(&ctx);
+    let head = run(&ctx.dir, &["git", "rev-parse", "feature"])
+        .trim()
+        .to_owned();
+    let review = |id: &str, state: &str| {
+        serde_json::json!({
+            "id": id, "author": "colleague", "state": state, "github": id, "mine": false,
+            "head": head, "body": "", "created_at": "2026-12-10T09:00:00-05:00",
+        })
+    };
+    file["reviews"] = serde_json::json!([review("R_1", "pending"), review("R_2", "submitted")]);
+    file["threads"][0]["comments"][0]["review"] = "R_1".into();
+    file["threads"][1]["comments"][0]["review"] = "R_2".into();
+    super::storage::set_review_store(&ctx.dir, "feature", "main", file);
+
+    let shown = review_cli(&ctx.dir, &["show"]);
+
+    assert!(shown.contains("(pending, "), "{shown}");
+    assert!(shown.contains("(submitted, "), "{shown}");
+}
+
+/// `threads show` and `review walkthrough show` print markdown only: there is no JSON for other
+/// programs to come to depend on.
+#[test]
+fn show_has_no_json_format() {
+    use clap::Parser;
+    for args in [
+        &["gitu", "threads", "show", "--format", "json"][..],
+        &["gitu", "review", "walkthrough", "show", "--format", "json"][..],
+    ] {
+        assert!(crate::cli::Args::try_parse_from(args).is_err(), "{args:?}");
+    }
+}
