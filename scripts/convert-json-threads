@@ -1,0 +1,431 @@
+#!/usr/bin/env -S uv run --script
+#
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
+"""Copy threads, reviews and agent messages from the JSON files that delta stored them in before
+it used SQLite into its databases.
+
+Workspace threads are read from the old threads directory, and reviews from each repository given.
+The JSON files are only read. What a database already has of a review or workspace is left as it
+is, so running this again copies nothing twice.
+
+A review of a branch into itself (`main...main.json`) is not copied: delta no longer reads it.
+"""
+
+import argparse
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+MIGRATIONS = [Path(__file__).resolve().parent.parent / "src/threads/migrations/1.sql"]
+DATABASE = "delta.sqlite3"
+
+Json = Any
+
+
+@dataclass(frozen=True)
+class Target:
+    """A review, or the workspace threads of a worktree or a directory outside git."""
+
+    kind: str
+    head: str | None = None
+    base: str | None = None
+    worktree: str | None = None
+    dir: str | None = None
+
+    def __str__(self) -> str:
+        match self.kind:
+            case "review":
+                return f"review of {self.head} into {self.base}"
+            case "worktree":
+                return f"worktree {self.worktree or '(main)'}"
+            case _:
+                return f"directory {self.dir}"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument(
+        "repos", nargs="*", type=Path, help="repositories whose reviews to copy"
+    )
+    parser.add_argument(
+        "--threads-dir",
+        type=Path,
+        default=old_threads_dir(),
+        help="where the old workspace thread files are (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="say what would be copied, and copy nothing",
+    )
+    args = parser.parse_args()
+
+    for path in sorted(args.threads_dir.glob("*.json")):
+        stored = json.loads(path.read_text())
+        root = Path(stored["root"])
+        if not root.is_dir():
+            print(f"{path}: not copied: {root} no longer exists")
+            continue
+        database, target = workspace_target(root)
+        copy(path, database, target, stored, args.dry_run)
+
+    for repo in args.repos:
+        common_dir = git(
+            repo, "rev-parse", "--path-format=absolute", "--git-common-dir"
+        )
+        for path in sorted((Path(common_dir) / "delta/review").glob("*.json")):
+            stored = json.loads(path.read_text())
+            if stored["head"] == stored["base"]:
+                print(f"{path}: not copied: a review of a branch into itself")
+                continue
+            target = Target("review", head=stored["head"], base=stored["base"])
+            copy(
+                path,
+                Path(common_dir) / "delta" / DATABASE,
+                target,
+                stored,
+                args.dry_run,
+            )
+
+
+def old_threads_dir() -> Path:
+    data = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local/share")
+    return Path(data) / "delta/threads"
+
+
+def data_dir() -> Path:
+    data = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local/share")
+    return Path(data) / "delta"
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def workspace_target(root: Path) -> tuple[Path, Target]:
+    """The database and target the workspace threads of `root` belong in, as delta finds them."""
+    root = root.resolve()
+    try:
+        toplevel = git(root, "rev-parse", "--show-toplevel")
+    except subprocess.CalledProcessError:
+        toplevel = None
+    if toplevel is not None and Path(toplevel).resolve() == root:
+        common_dir = Path(
+            git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        )
+        git_dir = Path(git(root, "rev-parse", "--path-format=absolute", "--git-dir"))
+        worktree = "" if git_dir.resolve() == common_dir.resolve() else git_dir.name
+        return common_dir / "delta" / DATABASE, Target("worktree", worktree=worktree)
+    return data_dir() / DATABASE, Target("directory", dir=str(root))
+
+
+DATABASES: dict[Path, sqlite3.Connection] = {}
+
+
+def open_database(path: Path, dry_run: bool) -> sqlite3.Connection:
+    """Open the database at `path`, creating it at schema version 1 if there is none: in memory,
+    for a dry run."""
+    if path in DATABASES:
+        return DATABASES[path]
+    if dry_run and not path.exists():
+        db = sqlite3.connect(":memory:", isolation_level=None)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(path, timeout=5, isolation_level=None)
+        db.execute("PRAGMA journal_mode = WAL")
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version == 0:
+        # One script, as `executescript` commits any transaction begun before it.
+        migrations = "\n".join(migration.read_text() for migration in MIGRATIONS)
+        db.executescript(
+            f"BEGIN IMMEDIATE;\n{migrations}\nPRAGMA user_version = {len(MIGRATIONS)};\nCOMMIT;"
+        )
+    elif version != len(MIGRATIONS):
+        sys.exit(f"{path} is at schema version {version}; this script writes version 1")
+    db.execute("PRAGMA foreign_keys = ON")
+    DATABASES[path] = db
+    return db
+
+
+def copy(
+    source: Path, database: Path, target: Target, stored: Json, dry_run: bool
+) -> None:
+    db = open_database(database, dry_run)
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        target_id = existing_target(db, target)
+        if target_id is not None and has_data(db, target_id):
+            print(f"{source}: not copied: {database} already has the {target}")
+            db.execute("ROLLBACK")
+            return
+        if target_id is None:
+            target_id = db.execute(
+                "INSERT INTO targets (kind, head, base, worktree, dir) VALUES (?, ?, ?, ?, ?)",
+                (target.kind, target.head, target.base, target.worktree, target.dir),
+            ).lastrowid
+        assert target_id is not None
+        insert_threads(db, target_id, stored.get("threads", []))
+        insert_messages(db, target_id, stored.get("messages", []))
+        if target.kind == "review":
+            insert_review(db, target_id, stored)
+        violations = db.execute("PRAGMA foreign_key_check").fetchall()
+        if violations:
+            raise ValueError(f"rows refer to rows that aren't there: {violations}")
+    except Exception:
+        db.execute("ROLLBACK")
+        raise
+    counts = f"{len(stored.get('threads', []))} threads, {len(stored.get('messages', []))} messages"
+    if dry_run:
+        db.execute("ROLLBACK")
+        print(f"{source}: would copy {counts} to the {target} in {database}")
+    else:
+        db.execute("COMMIT")
+        print(f"{source}: copied {counts} to the {target} in {database}")
+
+
+def existing_target(db: sqlite3.Connection, target: Target) -> int | None:
+    row = db.execute(
+        "SELECT id FROM targets WHERE kind = ? AND head IS ? AND base IS ? AND worktree IS ?"
+        " AND dir IS ?",
+        (target.kind, target.head, target.base, target.worktree, target.dir),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
+def has_data(db: sqlite3.Connection, target_id: int) -> bool:
+    return any(
+        db.execute(
+            f"SELECT 1 FROM {table} WHERE target_id = ? LIMIT 1", (target_id,)
+        ).fetchone()
+        for table in (
+            "threads",
+            "messages",
+            "pr_reviews",
+            "viewed",
+            "walkthroughs",
+            "github_prs",
+        )
+    )
+
+
+def time(value: str | None) -> str | None:
+    """A time as delta stores it in a database, from the RFC 3339 it stored in JSON."""
+    return None if value is None else value.replace("T", " ", 1)
+
+
+def text(value: Json) -> str:
+    """JSON text as serde_json writes it."""
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
+def insert_threads(db: sqlite3.Connection, target_id: int, threads: list[Json]) -> None:
+    for position, thread in enumerate(threads):
+        anchor = thread["anchor"]
+        commit = anchor.get("commit_anchor")
+        db.execute(
+            "INSERT INTO threads (target_id, position, id, subject, resolved, github_id, path,"
+            " side, line, start_line, anchor_commit, line_text, lines_before, lines_after,"
+            " commit_oid, commit_patch_id, commit_subject)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                target_id,
+                position,
+                thread["id"],
+                thread["subject"],
+                int(thread["resolved"]),
+                thread.get("github"),
+                anchor["path"],
+                anchor["side"],
+                anchor["line"],
+                anchor.get("start_line"),
+                anchor["commit"] or None,
+                text(anchor["text"]),
+                text(anchor["before"]),
+                text(anchor["after"]),
+                None if commit is None else commit["oid"],
+                None if commit is None else commit.get("patch_id", ""),
+                None if commit is None else commit.get("subject", ""),
+            ),
+        )
+        for comment_position, comment in enumerate(thread["comments"]):
+            db.execute(
+                "INSERT INTO comments (target_id, thread_id, position, id, pr_review_id, author,"
+                " agent, session, body, created_at, github_id, url, posting_since, unfinished)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    target_id,
+                    thread["id"],
+                    comment_position,
+                    comment["id"],
+                    comment.get("review"),
+                    comment["author"],
+                    comment.get("agent"),
+                    comment.get("session"),
+                    comment["body"],
+                    time(comment["created_at"]),
+                    comment.get("github"),
+                    comment.get("url"),
+                    time(comment.get("posting_since")),
+                    int(comment.get("unfinished", False)),
+                ),
+            )
+            for reaction_position, reaction in enumerate(comment.get("reactions", [])):
+                db.execute(
+                    "INSERT INTO github_reactions (target_id, thread_id, comment_position,"
+                    " position, emoji, count, people) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        target_id,
+                        thread["id"],
+                        comment_position,
+                        reaction_position,
+                        reaction["emoji"],
+                        reaction["count"],
+                        text(reaction["people"]),
+                    ),
+                )
+
+
+def insert_messages(
+    db: sqlite3.Connection, target_id: int, messages: list[Json]
+) -> None:
+    for position, message in enumerate(messages):
+        answer = message.get("answer") or {}
+        db.execute(
+            "INSERT INTO messages (target_id, position, id, thread_id, body, to_agent, label,"
+            " head_commit, merge_base, created_at, delivered_at, done_at, progress, answer_body,"
+            " answer_agent, answered_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                target_id,
+                position,
+                message["id"],
+                message.get("thread"),
+                message["body"],
+                message.get("to"),
+                message.get("label"),
+                message.get("commit") or None,
+                message.get("merge_base") or None,
+                time(message["created_at"]),
+                time(message.get("delivered_at")),
+                time(message.get("done_at")),
+                message.get("progress"),
+                answer.get("body"),
+                answer.get("agent"),
+                time(answer.get("at")),
+            ),
+        )
+
+
+def insert_review(db: sqlite3.Connection, target_id: int, stored: Json) -> None:
+    for reviewer, ticked in stored.get("viewed", {}).items():
+        for path, blob in ticked.items():
+            db.execute(
+                "INSERT INTO viewed (target_id, reviewer, path, blob) VALUES (?, ?, ?, ?)",
+                (target_id, reviewer, path, blob),
+            )
+    for position, review in enumerate(stored.get("reviews", [])):
+        db.execute(
+            "INSERT INTO pr_reviews (target_id, position, id, author, state, github_id, mine,"
+            " head, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                target_id,
+                position,
+                review["id"],
+                review["author"],
+                review["state"],
+                review.get("github"),
+                int(review["mine"]),
+                review["head"],
+                review["body"],
+                time(review["created_at"]),
+            ),
+        )
+    link = stored.get("github_pr")
+    if link is not None:
+        described = link.get("described")
+        db.execute(
+            "INSERT INTO github_prs (target_id, number, url, state, described)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (
+                target_id,
+                link["number"],
+                link["url"],
+                link.get("state"),
+                None if described is None else text(described),
+            ),
+        )
+    viewed = stored.get("github_viewed")
+    if viewed is not None:
+        db.execute(
+            "INSERT INTO github_viewed (target_id, files) VALUES (?, ?)",
+            (target_id, text(viewed)),
+        )
+    for position, walkthrough in enumerate(stored.get("walkthroughs", [])):
+        db.execute(
+            "INSERT INTO walkthroughs (target_id, position, id, from_oid, to_oid, summary, agent,"
+            " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                target_id,
+                position,
+                walkthrough["id"],
+                walkthrough["from_oid"],
+                walkthrough["to_oid"],
+                walkthrough["summary"],
+                walkthrough.get("agent"),
+                time(walkthrough["created_at"]),
+            ),
+        )
+        for step_position, step in enumerate(walkthrough["steps"]):
+            db.execute(
+                "INSERT INTO walkthrough_steps (target_id, walkthrough_id, position, title,"
+                " comment, attention) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    target_id,
+                    walkthrough["id"],
+                    step_position,
+                    step.get("title"),
+                    step["comment"],
+                    step.get("attention", "normal"),
+                ),
+            )
+            for span_position, span in enumerate(step["spans"]):
+                old = span.get("old_lines") or [None, None]
+                new = span.get("new_lines") or [None, None]
+                db.execute(
+                    "INSERT INTO walkthrough_spans (target_id, walkthrough_id, step, position,"
+                    " path, old_start, old_end, new_start, new_end, context_before,"
+                    " context_after) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        target_id,
+                        walkthrough["id"],
+                        step_position,
+                        span_position,
+                        span["path"],
+                        old[0],
+                        old[1],
+                        new[0],
+                        new[1],
+                        span.get("context_before", 3),
+                        span.get("context_after", 3),
+                    ),
+                )
+    for reviewer, spans in stored.get("walkthrough_viewed", {}).items():
+        for span in spans:
+            db.execute(
+                "INSERT INTO walkthrough_viewed (target_id, reviewer, span) VALUES (?, ?, ?)",
+                (target_id, reviewer, span),
+            )
+
+
+if __name__ == "__main__":
+    main()
