@@ -3652,8 +3652,8 @@ impl ListenTarget {
     }
 }
 
-/// Wait for undelivered messages matching `agent` in any of `targets`, watching each target's
-/// database for commits.
+/// Wait for undelivered messages matching `agent` in any of `targets`, looking for commits to
+/// each target's database.
 pub(crate) fn wait_for_messages(
     targets: &[ListenTarget],
     agent: Option<&str>,
@@ -3661,43 +3661,12 @@ pub(crate) fn wait_for_messages(
     let mut databases: Vec<db::Changes> = vec![];
     for target in targets {
         let path = target.database();
-        let dir = path.parent().expect("a database is in a directory");
-        fs::create_dir_all(dir).map_err(|e| {
-            Error::LocalPr(format!(
-                "Couldn't watch {} for messages: {e}",
-                dir.display()
-            ))
-        })?;
-        // FSEvents gives the real paths of what changed, which a path through a symlink, such as
-        // macOS's /var, is not.
-        let canonical = dir
-            .canonicalize()
-            .map_err(|e| {
-                Error::LocalPr(format!(
-                    "Couldn't watch {} for messages: {e}",
-                    dir.display()
-                ))
-            })?
-            .join(path.file_name().expect("a database has a file name"));
-        if !databases.iter().any(|d| d.path() == canonical) {
-            databases.push(db::Changes::new(canonical));
+        if !databases.iter().any(|d| d.path() == path) {
+            databases.push(db::Changes::new(path.to_owned()));
         }
     }
-    let watch_error =
-        |e: notify::Error| Error::LocalPr(format!("Couldn't watch for messages: {e}"));
-    use notify::Watcher;
-    let (sender, events) = std::sync::mpsc::channel();
-    let mut watcher = notify::recommended_watcher(sender).map_err(watch_error)?;
-    // Before looking, so that a message sent after looking wakes it.
+    // Before looking, so that a message sent after looking is a change.
     for database in &mut databases {
-        let dir = database
-            .path()
-            .parent()
-            .expect("a database is in a directory");
-        watcher
-            .watch(dir, notify::RecursiveMode::NonRecursive)
-            .map_err(watch_error)?;
-        // Opens the database, if there is one, which is kept open while waiting.
         database.changed()?;
     }
     loop {
@@ -3710,20 +3679,10 @@ pub(crate) fn wait_for_messages(
         }
         // Until another delta commits to one of the databases.
         loop {
-            let event = match events.recv() {
-                Ok(Ok(event)) => event,
-                Ok(Err(e)) => return Err(watch_error(e)),
-                Err(_) => {
-                    return Err(Error::LocalPr(
-                        "Couldn't watch for messages: the watcher stopped".to_owned(),
-                    ));
-                }
-            };
+            std::thread::sleep(db::POLL_INTERVAL);
             let mut changed = false;
             for database in &mut databases {
-                if event.paths.iter().any(|p| database.is_database_file(p)) {
-                    changed |= database.changed()?;
-                }
+                changed |= database.changed()?;
             }
             if changed {
                 break;

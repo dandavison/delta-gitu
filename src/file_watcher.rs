@@ -1,4 +1,8 @@
-use crate::{Res, error::Error, threads::db::Changes};
+use crate::{
+    Res,
+    error::Error,
+    threads::db::{self, Changes},
+};
 use git2::Repository;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
@@ -24,6 +28,14 @@ pub struct FileWatcher {
     /// What went wrong in the watcher's thread, for the user to be told: until they are, the
     /// screens may not show changes made elsewhere.
     errors: Arc<Mutex<Vec<String>>>,
+    /// Set when the watcher is dropped, to stop its thread looking for commits to the database.
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for FileWatcher {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 impl FileWatcher {
@@ -38,21 +50,37 @@ impl FileWatcher {
         let watching_w = Arc::clone(&watching);
         let seen = Arc::new(Mutex::new(vec![]));
         let seen_w = Arc::clone(&seen);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_w = Arc::clone(&stop);
         let git_dir = repo.path().to_path_buf();
         let workdir = repo.workdir().expect("Bare repos unhandled").to_path_buf();
+        // The repository's database, which has its reviews and its worktrees' threads.
+        let database = db::repository_path(repo.commondir());
 
         std::thread::spawn(move || {
+            let mut database = Changes::new(database);
+            // What is committed before the watcher is watching is not a change.
+            if let Err(e) = database.changed() {
+                return report(&errors_w, format!("File watcher stopped: {e}"));
+            }
             match watch(
                 &git_dir,
                 &workdir,
                 pending_updates_w,
-                pending_thread_updates_w,
+                pending_thread_updates_w.clone(),
                 Arc::clone(&errors_w),
-                seen_w,
+                Arc::clone(&seen_w),
             ) {
                 Ok(()) => watching_w.store(true, Ordering::Relaxed),
-                Err(e) => report(&errors_w, format!("File watcher stopped: {e}")),
+                Err(e) => return report(&errors_w, format!("File watcher stopped: {e}")),
             }
+            poll(
+                database,
+                &pending_thread_updates_w,
+                &errors_w,
+                &seen_w,
+                &stop_w,
+            );
         });
 
         Ok(Self {
@@ -61,6 +89,7 @@ impl FileWatcher {
             watching,
             seen,
             errors,
+            stop,
         })
     }
 
@@ -77,21 +106,33 @@ impl FileWatcher {
         let watching_w = Arc::clone(&watching);
         let seen = Arc::new(Mutex::new(vec![]));
         let seen_w = Arc::clone(&seen);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_w = Arc::clone(&stop);
         let file = file.to_path_buf();
         let store = store.to_path_buf();
 
         std::thread::spawn(move || {
+            let mut database = Changes::new(store);
+            // What is committed before the watcher is watching is not a change.
+            if let Err(e) = database.changed() {
+                return report(&errors_w, format!("File watcher stopped: {e}"));
+            }
             match watch_file(
                 &file,
-                &store,
                 pending_updates_w,
-                pending_thread_updates_w,
                 Arc::clone(&errors_w),
-                seen_w,
+                Arc::clone(&seen_w),
             ) {
                 Ok(()) => watching_w.store(true, Ordering::Relaxed),
-                Err(e) => report(&errors_w, format!("File watcher stopped: {e}")),
+                Err(e) => return report(&errors_w, format!("File watcher stopped: {e}")),
             }
+            poll(
+                database,
+                &pending_thread_updates_w,
+                &errors_w,
+                &seen_w,
+                &stop_w,
+            );
         });
 
         Ok(Self {
@@ -100,6 +141,7 @@ impl FileWatcher {
             watching,
             seen,
             errors,
+            stop,
         })
     }
 
@@ -149,6 +191,31 @@ fn report(errors: &Mutex<Vec<String>>, error: String) {
         .push(error);
 }
 
+/// Look for commits to `database` by other connections until `stop` is set, and take each as a
+/// reason to redraw threads.
+fn poll(
+    mut database: Changes,
+    pending_thread_updates_w: &AtomicBool,
+    errors: &Mutex<Vec<String>>,
+    seen: &Mutex<Vec<PathBuf>>,
+    stop: &AtomicBool,
+) {
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(db::POLL_INTERVAL);
+        match database.changed() {
+            Ok(false) => {}
+            Ok(true) => {
+                log::info!("Threads changed: {:?}", database.path());
+                seen.lock()
+                    .expect("no watcher thread panics holding it")
+                    .push(database.path().to_owned());
+                pending_thread_updates_w.store(true, Ordering::Relaxed);
+            }
+            Err(e) => return report(errors, format!("File watcher stopped: {e}")),
+        }
+    }
+}
+
 fn watch(
     git_dir: &Path,
     workdir: &Path,
@@ -168,8 +235,6 @@ fn watch(
     // A linked worktree's git dir and refs live outside its working directory.
     let common_dir_outside_workdir =
         (!git_dirs.common_dir.starts_with(&workdir)).then(|| git_dirs.common_dir.clone());
-    // The repository's database, which has its reviews and its worktrees' threads.
-    let mut database = Changes::new(crate::threads::db::repository_path(&git_dirs.common_dir));
 
     let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
         let event = match res {
@@ -188,19 +253,6 @@ fn watch(
             // file comes and goes; what changed is reported with its own path.
             if matches!(event.kind, EventKind::Modify(_)) && path.is_dir() {
                 continue;
-            }
-            if database.is_database_file(&path) {
-                match database.changed() {
-                    Ok(false) => continue,
-                    Ok(true) => {}
-                    Err(e) => report(&errors, format!("File watcher error: {e}")),
-                }
-                log::info!("Threads changed: {:?} ({:?})", path, event.kind);
-                seen.lock()
-                    .expect("no watcher thread panics holding it")
-                    .push(path);
-                pending_thread_updates_w.store(true, Ordering::Relaxed);
-                break;
             }
             if git_dirs.is_listener(&path) {
                 log::info!("Listening agents changed: {:?} ({:?})", path, event.kind);
@@ -266,9 +318,7 @@ fn watch(
 
 fn watch_file(
     file: &Path,
-    store: &Path,
     pending_updates_w: Arc<AtomicBool>,
-    pending_thread_updates_w: Arc<AtomicBool>,
     errors: Arc<Mutex<Vec<String>>>,
     seen: Arc<Mutex<Vec<PathBuf>>>,
 ) -> Res<()> {
@@ -277,16 +327,6 @@ fn watch_file(
     let file_target = file_dir
         .as_ref()
         .and_then(|d| file.file_name().map(|n| d.join(n)));
-    let store_dir = store.parent().map(|d| {
-        let _ = std::fs::create_dir_all(d);
-        canonical(d)
-    });
-    let mut database = Changes::new(
-        store_dir
-            .as_ref()
-            .and_then(|d| store.file_name().map(|n| d.join(n)))
-            .unwrap_or_else(|| store.to_path_buf()),
-    );
 
     let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
         let event = match res {
@@ -310,36 +350,15 @@ fn watch_file(
                 pending_updates_w.store(true, Ordering::Relaxed);
                 break;
             }
-            if database.is_database_file(&path) {
-                match database.changed() {
-                    Ok(false) => continue,
-                    Ok(true) => {}
-                    Err(e) => report(&errors, format!("File watcher error: {e}")),
-                }
-                seen.lock()
-                    .expect("no watcher thread panics holding it")
-                    .push(path);
-                pending_thread_updates_w.store(true, Ordering::Relaxed);
-                break;
-            }
         }
     })
     .map_err(Error::FileWatcher)?;
 
-    let mut paths = watcher.paths_mut();
     if let Some(dir) = &file_dir {
-        paths
-            .add(dir, RecursiveMode::NonRecursive)
+        watcher
+            .watch(dir, RecursiveMode::NonRecursive)
             .map_err(Error::FileWatcher)?;
     }
-    if let Some(dir) = &store_dir
-        && file_dir.as_ref() != Some(dir)
-    {
-        paths
-            .add(dir, RecursiveMode::NonRecursive)
-            .map_err(Error::FileWatcher)?;
-    }
-    paths.commit().map_err(Error::FileWatcher)?;
     std::mem::forget(watcher);
     Ok(())
 }

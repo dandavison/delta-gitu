@@ -13,14 +13,15 @@ use super::store::{
 use super::{Reaction, Side, Subject};
 use crate::{Res, error::Error};
 use rusqlite::{
-    Connection, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior, params,
-    types::Type,
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior,
+    params, types::Type,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     collections::HashMap,
-    env, fs,
+    env, fs, io,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -72,11 +73,16 @@ pub(crate) struct Db {
 impl Db {
     /// Open the database at `path`, creating it if there is none, and migrate it.
     pub fn open(path: &Path) -> Res<Self> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)
-                .map_err(|e| Error::Threads(format!("Couldn't create {}: {e}", dir.display())))?;
+        if !path.exists() {
+            create(path, MIGRATIONS)?;
         }
-        let connection = Connection::open(path).map_err(|e| sql_error(path, e))?;
+        let connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| sql_error(path, e))?;
         Self::init(connection, path, MIGRATIONS)
     }
 
@@ -91,9 +97,7 @@ impl Db {
     fn init(mut connection: Connection, path: &Path, migrations: &[&str]) -> Res<Self> {
         let fail = |e| sql_error(path, e);
         connection.busy_timeout(BUSY_TIMEOUT).map_err(fail)?;
-        connection
-            .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
-            .map_err(fail)?;
+        use_wal(&connection, path)?;
         migrate(&mut connection, path, migrations)?;
         connection
             .pragma_update(None, "foreign_keys", true)
@@ -135,6 +139,46 @@ impl Drop for Db {
         // As SQLite advises for a connection about to close.
         let _ = self.connection.execute_batch("PRAGMA optimize;");
     }
+}
+
+/// Create the database at `path`, migrated and in WAL mode, unless another delta creates it
+/// first. It is made beside `path` and then linked there, so that no other delta can open it
+/// before it is whole: a database is made WAL only when no other connection has it open.
+fn create(path: &Path, migrations: &[&str]) -> Res<()> {
+    static CREATED: AtomicU64 = AtomicU64::new(0);
+    let dir = path.parent().expect("a database is in a directory");
+    let fail = |e: io::Error| Error::Threads(format!("Couldn't create {}: {e}", path.display()));
+    fs::create_dir_all(dir).map_err(fail)?;
+    let partial = path.with_file_name(format!(
+        "{FILE_NAME}.{}.{}.new",
+        std::process::id(),
+        CREATED.fetch_add(1, Ordering::Relaxed)
+    ));
+    {
+        let mut connection = Connection::open(&partial).map_err(|e| sql_error(&partial, e))?;
+        use_wal(&connection, &partial)?;
+        migrate(&mut connection, &partial, migrations)?;
+    }
+    let linked = match fs::hard_link(&partial, path) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        linked => linked,
+    };
+    fs::remove_file(&partial).map_err(fail)?;
+    linked.map_err(fail)
+}
+
+/// Put the database at `path` in WAL mode, which is kept in the database once it is set.
+fn use_wal(connection: &Connection, path: &Path) -> Res<()> {
+    let mode = connection
+        .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
+        .map_err(|e| sql_error(path, e))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(Error::Threads(format!(
+            "Couldn't use {}: its journal mode is {mode}, and couldn't be made WAL",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Run the migrations the database at `path` hasn't had. They run with foreign keys off, as
@@ -224,6 +268,11 @@ pub(crate) fn sql_error(path: &Path, e: rusqlite::Error) -> Error {
     Error::Threads(format!("Couldn't use {}: {e}", path.display()))
 }
 
+/// How often to look for commits to a database by other connections. File events don't tell of
+/// them reliably: on Windows a write to a file that stays open, as the `-wal` file does, may be
+/// reported late or not at all.
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(250);
+
 /// Notices commits to a database by other connections, in this process or another.
 pub(crate) struct Changes {
     path: PathBuf,
@@ -264,26 +313,17 @@ impl Changes {
                 }
                 let connection = Connection::open_with_flags(
                     &self.path,
-                    rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
-                        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                    OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
                 )
                 .map_err(|e| sql_error(&self.path, e))?;
+                connection
+                    .busy_timeout(BUSY_TIMEOUT)
+                    .map_err(|e| sql_error(&self.path, e))?;
                 let now = data_version(&connection)?;
                 self.watching = Some((connection, now));
                 Ok(true)
             }
         }
-    }
-
-    /// Whether `path` is one of the database's files whose change can be a commit: the database
-    /// or its `-wal` file.
-    pub fn is_database_file(&self, path: &Path) -> bool {
-        let wal = {
-            let mut name = self.path.as_os_str().to_owned();
-            name.push("-wal");
-            PathBuf::from(name)
-        };
-        path == self.path || path == wal
     }
 }
 
@@ -614,17 +654,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_new_database_has_every_migration() {
+    fn a_new_database_has_every_migration_and_is_in_wal_mode() {
         let dir = temp_dir::TempDir::new().unwrap();
         let path = dir.path().join(FILE_NAME);
 
         drop(Db::open(&path).unwrap());
 
-        let version: usize = Connection::open(&path)
-            .unwrap()
+        let connection = Connection::open(&path).unwrap();
+        let version: usize = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, MIGRATIONS.len());
+        let mode: String = connection
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        let files: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().ends_with(".new"))
+            .collect();
+        assert!(files.is_empty(), "{files:?}");
     }
 
     #[test]
