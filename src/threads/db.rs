@@ -131,6 +131,9 @@ impl Db {
             .map_err(|e| sql_error(&self.path, e))?;
         let value = write(&transaction)?;
         transaction.commit().map_err(|e| sql_error(&self.path, e))?;
+        if !POLL {
+            committed(&self.path)?;
+        }
         Ok(value)
     }
 }
@@ -300,6 +303,26 @@ pub(crate) fn sql_error(path: &Path, e: rusqlite::Error) -> Error {
 /// rather than on file events in its directory. On Windows a write to a file that stays open, as
 /// the `-wal` file does, may be reported late or not at all.
 pub(crate) const POLL: bool = cfg!(windows);
+
+/// Say, by writing a file beside the database at `path`, that a write to it has committed, for
+/// those waiting on file events in its directory. A commit writes to the `-wal` file before it
+/// can be seen, and nothing after: on Linux, the event for that write can be handled before the
+/// commit can be seen, and there would be no later event to look again on.
+fn committed(path: &Path) -> Res<()> {
+    let mut committed = path.as_os_str().to_owned();
+    committed.push("-committed");
+    let committed = PathBuf::from(committed);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    fs::write(&committed, now.to_string()).map_err(|e| {
+        Error::Threads(format!(
+            "Couldn't tell other deltas of a change to {}: couldn't write {}: {e}",
+            path.display(),
+            committed.display()
+        ))
+    })
+}
 
 /// How often to look for commits to a database when [`POLL`].
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(250);
